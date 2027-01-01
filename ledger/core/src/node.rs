@@ -20,6 +20,8 @@ pub struct Node {
     headers: HashMap<Digest, Header>,
     /// Crossings awaiting the foreign strand's proof, with the foreign side. At most one per strand.
     unproved: Vec<(Side, Header)>,
+    /// The latest proved crossing with each foreign strand.
+    proved: HashMap<(Side, u32), Header>,
 }
 
 /// The genesis header on a strand.
@@ -59,6 +61,7 @@ impl Node {
             tips,
             headers,
             unproved: Vec::new(),
+            proved: HashMap::new(),
         })
     }
 
@@ -174,7 +177,8 @@ impl Node {
             .position(|(s, header)| *s == side && header.strand[side] == strand)
     }
 
-    /// Takes a proof of a foreign strand's history up to its latest crossing with this node.
+    /// Takes a proof of what a foreign strand did up to its latest crossing with this node.
+    /// It must carry on from the last proved crossing. A proof from genesis could follow another branch.
     pub fn accept<V: HistoryVerifier>(
         &mut self,
         verifier: &V,
@@ -186,10 +190,13 @@ impl Node {
             .find(side, strand)
             .context("no crossing awaits this proof")?;
         let header = self.unproved[index].1;
-        let from = state(side, first(&self.ring, side, strand), &self.chain)?;
+        let last = self.proved.get(&(side, strand));
+        let last = last.unwrap_or_else(|| first(&self.ring, side, strand));
+        let from = state(side, last, &self.chain)?;
         let to = state(side, &header, &self.chain)?;
-        verifier.verify(history, &from, &to, header.layer)?;
+        verifier.verify(history, &from, &to, header.layer - last.layer)?;
         self.unproved.remove(index);
+        self.proved.insert((side, strand), header);
         Ok(())
     }
 
@@ -500,13 +507,14 @@ mod tests {
     }
 
     #[test]
-    fn a_proof_covers_genesis_to_the_latest_crossing() {
+    fn a_proof_carries_on_from_the_last_proved_crossing() {
         let run = &*HONEST;
         let chain = run.genesis.chain().unwrap();
         let fake = Fake::default();
         let mut node = run.node(0, 0);
         // Right 1 starts on the genesis block of left 2.
-        let from = state(Side::Right, &run.genesis.ring[2], &chain).unwrap();
+        let mut from = state(Side::Right, &run.genesis.ring[2], &chain).unwrap();
+        let mut since = 0;
         for layer in 1..=4 {
             // Left 0 crosses right `layer % 3`, and right 0 is crossed by left `layer % 3`.
             let l = layer as u32 % P;
@@ -521,7 +529,11 @@ mod tests {
                 assert!(node.unproved().contains(&(Side::Right, 1, layer)));
                 node.accept(&fake, Side::Right, 1, &true).unwrap();
                 let to = state(Side::Right, &header, &chain).unwrap();
-                assert_eq!(fake.0.borrow().last(), Some(&(from.clone(), to, layer)));
+                assert_eq!(
+                    fake.0.borrow().last(),
+                    Some(&(from, to.clone(), layer - since))
+                );
+                (from, since) = (to, layer);
                 assert!(node.accept(&fake, Side::Right, 1, &true).is_err());
             }
             for (side, strand, _) in node.unproved() {

@@ -267,7 +267,7 @@ On the hypercylinder, strands no longer all meet, so point 2 fails. Proofs would
 | 7 | **Signatures** | Hash-based, over the same hash the proofs use |
 | 8 | Reward amounts, fee split, hyperdimensionality, game theory | Deferred |
 
-The MVP's exact formats are in `../ledger/SPEC.md`.
+**The MVP uses `P = 3` and proof of authority**, so it leaves out the lottery, RANDAO, fork choice, finality and widening. It exists to show the supply check and the strand proofs working. Its exact formats are in `../ledger/SPEC.md`.
 
 ---
 
