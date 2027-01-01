@@ -9,6 +9,7 @@ Design and reasons: `../thought-work/design.md`. This file says what the code mu
 - **Compression**, the only primitive: `C(a, b)[i] = perm(a || b)[i] + a[i]` for `i < 8`. The added `a` is what makes it one-way: without it, anyone can run `perm` backwards.
 - **Hash** of `n` elements under a domain: start from `h = [domain, n, 0, 0, 0, 0, 0, 0]`, pad the input with zeros to a multiple of 8, then `h = C(h, block)` for each block. At least one block is always absorbed.
 - Integers below `2^60` are three 20-bit limbs, lowest first. This covers amounts, totals and layers. Anything else is rejected.
+- **Everything is laid out in groups of 4 elements**, because the proofs work on 4 at a time. `[n]` below means a 60-bit integer's three limbs and a zero.
 
 | Domain | Number | Domain | Number |
 |---|---|---|---|
@@ -29,24 +30,34 @@ Winternitz one-time signatures, base 4, under a small Merkle tree.
 - **Message:** a digest. Each element is 16 base-4 digits, lowest first, from its canonical value (the 16th is 0 or 1): 128 digits. The checksum `sum(3 - digit)` adds 5 more, lowest first. So there are **133 chains**.
 - **Chain values** are 4 elements. Step `s` (0, 1, 2) of chain `c` of leaf `k`: `x' = first 4 of C([x, 0,0,0,0], [CHAIN, k, c, s, seed])`, where `seed` is the key's 4 public elements.
 - A signature gives chain `c` at step `digit`; the verifier walks the other `3 - digit` steps.
-- **Leaf** = `hash(OTS_KEY, [seed, k, all 133 chain ends])`.
+- **Leaf** = `hash(OTS_KEY, [seed, k,0,0,0, all 133 chain ends])`.
 - **Key tree node** = `hash(KEY_NODE, [left, right])`, three levels. Bit 0 of `k` says whether the leaf is a right child, and so on up.
 - **Address** = `hash(ADDRESS, [seed, root])`. This is what owns a coin.
 - **Signature** = `seed`, `k`, 133 chain values, 3 siblings.
 
 ## Coins
 
-- A **coin** is `id` (digest), `owner` (address), `amount` (1 to `2^60 - 1`). Its leaf is `hash(COIN, [id, owner, amount])`.
+- A **coin** is `id` (digest), `owner` (address), `amount` (1 to `2^60 - 1`). Its leaf is `hash(COIN, [id, owner, [amount]])`.
 - Each strand keeps its coins in a tree of depth **16**. Empty leaves are eight zeros. Nodes are `C(left, right)` with no domain: depth is fixed, so a node can't pass for a leaf. Leaves come from `hash(COIN, ..)`.
 - A new coin takes the lowest empty slot. The proof only requires the slot to have been empty.
 
 ## Payments
 
 - Spends 1 or 2 coins, all on one strand. Creates 1 to 4. Pays a fee of 0 or more.
-- **Payment id** = `hash(PAYMENT, [chain, side, strand, crossing strand, expiry, fee, inputs, outputs])`. Inputs are 2 coin ids; outputs are 4 of `[crosses, owner, amount]`. Unused places are zeros. `chain` is the genesis digest. This id is what every spender signs.
+- **Payment id** = `hash(PAYMENT, ..)` of these 88 elements. Every spender signs it.
+
+| Field | Elements |
+|---|---|
+| `chain`: the genesis digest | 8 |
+| `side` (0 left, 1 right), `strand`, `crossing`, 0 | 4 |
+| `[expiry]`, `[fee]`, zeros | 12 |
+| 2 coin ids being spent, zeros if unused | 16 |
+| 4 outputs: `owner`, then amount limbs and `kind` | 48 |
+
+- `kind` is 0 for unused (and then the whole output is zero), 1 for staying on this strand, 2 for crossing.
 - **Coin id** of output `i` = `hash(COIN_ID, [payment id, i])`.
 - `sum(inputs) = sum(outputs) + fee`. The fee goes to the strand's pot.
-- Valid in a block at layer `t` only if `t <= expiry`, and the block is the crossing of the two named strands. A payment with no crossing output names the crossing strand as `0xFFFFFF` and is valid in any crossing.
+- Valid in a block at layer `t` only if `t <= expiry`, and the block is the crossing of the two named strands. A payment with no crossing output names the crossing strand as `0xFFFFFF` and is valid at any crossing.
 
 ## A block
 
@@ -66,17 +77,17 @@ A strand brings at most **4** payments to a block and sends at most **8** coins 
 
 | Field | Elements |
 |---|---|
-| `layer` | 3 |
-| `strand[Left]`, `strand[Right]` | 2 |
+| `[layer]` | 4 |
+| `strand[Left]`, `strand[Right]`, 0, 0 | 4 |
 | `parent[Left]`, `parent[Right]`: the previous block on each strand | 16 |
 | `root[Left]`, `root[Right]` | 16 |
-| `total[Left]`, `total[Right]` | 6 |
+| `[total[Left]]`, `[total[Right]]` | 8 |
 | `sent[Left]`, `sent[Right]`: crossing list digests | 16 |
 | `body` | 8 |
 | `seed`, `mix`, `reveal` | 24 |
-| `maker`, `nonce` | 11 |
+| `maker`, `[nonce]` | 12 |
 
-The **block id** is `hash(HEADER, those 102 elements)`. The maker signs it.
+The **block id** is `hash(HEADER, those 108 elements)`. The maker signs it.
 
 ## The lattice
 
@@ -94,3 +105,7 @@ For one side `s` and one block:
 - It never looks at the other strand's coins, only at its crossing list.
 
 Checked outside the proof: layers, parents' positions, the supply sum, the lottery and the pairing of strands.
+
+### How hashes are bound in the proof
+
+`C(a, b)` uses Plonky3-recursion's degree-4 Poseidon2 table with all four input limbs given. Its degree-1 table must never be used here: it silently leaves inputs 8 to 15 unbound, so a prover could pick `b` freely. `proof/` has a test for this.
