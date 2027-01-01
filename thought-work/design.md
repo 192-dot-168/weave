@@ -1,6 +1,6 @@
 # Weave: ledger design
 
-*Draft 3, 1 January 2027. A paper design: nothing here has been built.*
+*Draft 3, 1 January 2027. The MVP is being built in `../ledger/`; see its README for what works.*
 
 **Goal:** throughput that grows with the network, run by ordinary machines. Runtime proofs cover only what the lattice can't guarantee: that no strand was robbed.
 
@@ -12,7 +12,7 @@
 |---|---|
 | Minting and value-creating forks are caught | Held in every simulation. Not formally proved |
 | The same while the cylinder widens | Held in simulation |
-| Theft inside a strand is caught | The claim to prove is tested. The proof system is not chosen or built (section 4) |
+| Theft inside a strand is caught | The claim to prove is tested. The proof system is chosen (section 14) |
 | Finality | Borrowed from Ethereum, adapted here. Not tested |
 | Throughput and costs | Arithmetic only |
 
@@ -254,16 +254,20 @@ Together these leave no unseen step to trust. They still assume the proof system
 
 On the hypercylinder, strands no longer all meet, so point 2 fails. Proofs would have to be collected across the surface, or merged.
 
-## 14. Still open
+## 14. Settled for the MVP, and still open
 
-1. **Widening trigger:** "full and on time" is reported by blocks you can't see. What stops a captured shard from faking it?
-2. **Stake limit:** how fast stake may enter or leave a strand.
-3. **Votes:** how signatures are combined cheaply.
-4. **Clock:** timeouts need nodes to agree on the time within a few seconds.
-5. **Random value:** exactly which block supplies it, and how often.
-6. **Proof system:** leanVM and Plonky3-recursion are candidates. Neither is production-ready.
-7. **Signatures:** hash-based ones are cheap to prove but large, and each key can sign only a limited number of times.
-8. **Deferred:** reward amounts, fee split, hyperdimensionality and the game theory
+| # | Question | Answer, 1 January 2027 |
+|---|---|---|
+| 1 | **Widening trigger:** what stops a captured shard from faking "full and on time"? | Nothing, and nobody is hurt by it. To be formalized with the game theory |
+| 2 | **Stake limit:** how fast stake may enter or leave a strand | Later |
+| 3 | **Votes:** how signatures are combined cheaply | Later |
+| 4 | **Clock:** timeouts need agreement on the time within a few seconds | Later |
+| 5 | **Random value:** which block supplies it, and how often | RANDAO: every maker reveals a secret it committed to in its ticket |
+| 6 | **Proof system** | Plonky3-recursion. leanVM now only aggregates a fixed set of signatures, so a strand claim would mean writing our own guest. Plonky3-recursion already merges adjacent state transitions, which is what a strand proof is |
+| 7 | **Signatures** | Hash-based, over the same hash the proofs use |
+| 8 | Reward amounts, fee split, hyperdimensionality, game theory | Deferred |
+
+The MVP's exact formats are in `../ledger/SPEC.md`.
 
 ---
 
