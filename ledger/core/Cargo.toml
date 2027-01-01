@@ -1,0 +1,14 @@
+[package]
+name = "weave-ledger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+p3-field = "0.9.0-rc.2"
+p3-koala-bear = "0.9.0-rc.2"
+p3-symmetric = "0.9.0-rc.2"

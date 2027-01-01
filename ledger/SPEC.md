@@ -16,7 +16,7 @@ Design and reasons: `../thought-work/design.md`. This file says what the code mu
 | `OTS_KEY` | 2 | `PAYMENT` | 7 |
 | `KEY_NODE` | 3 | `COIN_ID` | 8 |
 | `ADDRESS` | 4 | `LIST` | 9 |
-| `TREE_NODE` | 5 | `HEADER` | 10 |
+| (unused) | 5 | `HEADER` | 10 |
 | `BODY` | 11 | `SECRET` | 12 |
 | `TICKET` | 13 | `MIX` | 14 |
 | `GENESIS` | 15 | `KEYGEN` | 16 |
@@ -90,7 +90,7 @@ For one side `s` and one block:
 
 - **State** = `[s, strand number, block id]`, 10 elements.
 - **Statement** = `[state before, state after, 1]`. Merging two adjacent statements adds the counts.
-- The proof opens both headers and shows: `parent[s]` of the new one is the old one's id, both name this strand, and root, total and crossing lists follow the block rules above for side `s`.
+- The proof opens both headers and shows: `parent[s]` of the new one is the old one's id, both name this strand, and root, total and crossing lists follow the block rules above for side `s`, including each payment's strands and expiry.
 - It never looks at the other strand's coins, only at its crossing list.
 
-Checked outside the proof: layers, parents' positions, the supply sum, the lottery, expiry and the pairing of strands.
+Checked outside the proof: layers, parents' positions, the supply sum, the lottery and the pairing of strands.
