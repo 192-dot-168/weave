@@ -7,8 +7,8 @@ use p3_field::{PrimeCharacteristicRing, PrimeField32};
 const MESSAGE_DIGITS: usize = 128;
 pub const CHAINS: usize = 133;
 pub const STEPS: usize = 3;
+/// Depth of a wallet's key.
 pub const KEY_DEPTH: usize = 3;
-pub const LEAVES: u32 = 1 << KEY_DEPTH;
 
 /// A chain value or a seed.
 pub type Short = [F; 4];
@@ -71,17 +71,17 @@ pub fn address(seed: &Short, root: &Digest) -> Digest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signature {
+pub struct Signature<const D: usize = KEY_DEPTH> {
     pub seed: Short,
     pub leaf: u32,
     pub chains: [Short; CHAINS],
-    pub path: [Digest; KEY_DEPTH],
+    pub path: [Digest; D],
 }
 
-impl Signature {
+impl<const D: usize> Signature<D> {
     /// The address this signature is valid for, if its leaf exists.
     pub fn signer(&self, message: &Digest) -> Option<Digest> {
-        if self.leaf >= LEAVES {
+        if self.leaf >> D != 0 {
             return None;
         }
         let d = digits(message);
@@ -116,26 +116,29 @@ fn chain_start(master: &Digest, leaf: u32, chain: usize) -> Short {
 }
 
 // No Clone or Debug: a copy would reuse leaves, and Debug could print the secret.
-pub struct Key {
+/// Can sign `2^D` messages.
+pub struct Key<const D: usize = KEY_DEPTH> {
     master: Digest,
     seed: Short,
-    /// A heap: the root is at 1, the children of `i` at `2i` and `2i + 1`, leaf `k` at `LEAVES + k`.
-    nodes: [Digest; 2 * LEAVES as usize],
+    /// A heap: the root is at 1, the children of `i` at `2i` and `2i + 1`, leaf `k` at `2^D + k`.
+    nodes: Vec<Digest>,
     address: Digest,
     next: u32,
     last: Option<(Digest, u32)>,
 }
 
-impl Key {
+impl<const D: usize> Key<D> {
+    const LEAVES: u32 = 1 << D;
+
     pub fn new(master: Digest) -> Self {
         let seed = keygen(&master, &[F::from_u32(0xFF_FFFF)]);
-        let mut nodes = [[F::ZERO; 8]; 2 * LEAVES as usize];
-        for k in 0..LEAVES {
+        let mut nodes = vec![[F::ZERO; 8]; 2 << D];
+        for k in 0..Self::LEAVES {
             let ends =
                 std::array::from_fn(|c| walk(chain_start(&master, k, c), &seed, k, c, 0, STEPS));
-            nodes[(LEAVES + k) as usize] = leaf_hash(&seed, k, &ends);
+            nodes[(Self::LEAVES + k) as usize] = leaf_hash(&seed, k, &ends);
         }
-        for i in (1..LEAVES as usize).rev() {
+        for i in (1..1 << D).rev() {
             nodes[i] = node_hash(&nodes[2 * i], &nodes[2 * i + 1]);
         }
         let address = address(&seed, &nodes[1]);
@@ -155,15 +158,15 @@ impl Key {
 
     /// How many more distinct messages this key can sign.
     pub fn remaining(&self) -> u32 {
-        LEAVES - self.next
+        Self::LEAVES - self.next
     }
 
     /// Signing the previous message again gives the same signature and uses no leaf.
-    pub fn sign(&mut self, message: &Digest) -> Result<Signature> {
+    pub fn sign(&mut self, message: &Digest) -> Result<Signature<D>> {
         let leaf = match self.last {
             Some((last, leaf)) if last == *message => leaf,
             _ => {
-                ensure!(self.next < LEAVES, "key has no unused leaves");
+                ensure!(self.next < Self::LEAVES, "key has no unused leaves");
                 let leaf = self.next;
                 self.next += 1;
                 self.last = Some((*message, leaf));
@@ -175,8 +178,9 @@ impl Key {
             let start = chain_start(&self.master, leaf, c);
             walk(start, &self.seed, leaf, c, 0, usize::from(d[c]))
         });
-        let path =
-            std::array::from_fn(|level| self.nodes[(((LEAVES + leaf) >> level) ^ 1) as usize]);
+        let path = std::array::from_fn(|level| {
+            self.nodes[(((Self::LEAVES + leaf) >> level) ^ 1) as usize]
+        });
         Ok(Signature {
             seed: self.seed,
             leaf,
@@ -191,6 +195,8 @@ impl Key {
 mod tests {
     use super::*;
 
+    const LEAVES: u32 = 1 << KEY_DEPTH;
+
     fn digest(n: u32) -> Digest {
         std::array::from_fn(|i| F::from_u32(n.wrapping_mul(0x9E37_79B9).wrapping_add(i as u32)))
     }
@@ -204,7 +210,7 @@ mod tests {
 
     #[test]
     fn eight_leaves_sign_and_the_ninth_fails() {
-        let mut key = Key::new(digest(1));
+        let mut key = Key::<KEY_DEPTH>::new(digest(1));
         let owner = key.address();
         for i in 0..LEAVES {
             let message = digest(100 + i);
@@ -222,7 +228,7 @@ mod tests {
 
     #[test]
     fn any_change_breaks_the_signature() {
-        let mut key = Key::new(digest(2));
+        let mut key = Key::<KEY_DEPTH>::new(digest(2));
         let owner = key.address();
         let message = digest(3);
         let sig = key.sign(&message).unwrap();

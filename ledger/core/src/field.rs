@@ -23,9 +23,6 @@ pub enum Domain {
     List = 9,
     Header = 10,
     Body = 11,
-    Secret = 12,
-    Ticket = 13,
-    Mix = 14,
     Genesis = 15,
     KeyGen = 16,
 }

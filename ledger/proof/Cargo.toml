@@ -1,0 +1,18 @@
+[package]
+name = "weave-proof"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+p3-circuit = { git = "https://github.com/Plonky3/Plonky3-recursion", rev = "fc77ebfba49b40b0a68e8ded4b866ec28418a18c", features = ["parallel"] }
+p3-circuit-prover = { git = "https://github.com/Plonky3/Plonky3-recursion", rev = "fc77ebfba49b40b0a68e8ded4b866ec28418a18c", features = ["parallel"] }
+p3-field = "0.9.0-rc.2"
+p3-koala-bear = "0.9.0-rc.2"
+p3-poseidon2-circuit-air = { git = "https://github.com/Plonky3/Plonky3-recursion", rev = "fc77ebfba49b40b0a68e8ded4b866ec28418a18c", features = ["parallel"] }
+p3-recursion = { git = "https://github.com/Plonky3/Plonky3-recursion", rev = "fc77ebfba49b40b0a68e8ded4b866ec28418a18c", features = ["parallel"] }
+weave-ledger = { path = "../core" }

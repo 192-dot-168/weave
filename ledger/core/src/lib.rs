@@ -1,5 +1,6 @@
 //! The Weave ledger. Formats: `ledger/SPEC.md`. Reasons: `thought-work/design.md`.
 
+pub mod block;
 pub mod field;
 pub mod header;
 pub mod sig;
@@ -7,6 +8,9 @@ pub mod strand;
 pub mod tree;
 
 pub use field::{Digest, F};
+
+/// Earned by every strand at every layer. A placeholder.
+pub const REWARD: u64 = 1_000;
 
 /// The two ways a strand can run around the cylinder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
