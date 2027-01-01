@@ -71,11 +71,17 @@ pub fn limbs(n: u64) -> Result<[F; 3]> {
     }))
 }
 
+/// An integer as a group of four: its limbs and a zero.
+pub fn quad(n: u64) -> Result<[F; 4]> {
+    let [a, b, c] = limbs(n)?;
+    Ok([a, b, c, F::ZERO])
+}
+
 /// A digest as 32 bytes, for display and for files.
 pub fn to_bytes(d: &Digest) -> [u8; 32] {
     let mut out = [0; 32];
-    for (chunk, x) in out.chunks_exact_mut(4).zip(d) {
-        chunk.copy_from_slice(&x.as_canonical_u32().to_le_bytes());
+    for (chunk, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(d) {
+        *chunk = x.as_canonical_u32().to_le_bytes();
     }
     out
 }

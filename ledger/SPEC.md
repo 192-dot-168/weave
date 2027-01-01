@@ -28,6 +28,7 @@ Winternitz one-time signatures, base 4, under a small Merkle tree.
 
 - A **key** has `2^3 = 8` leaves, so it can sign 8 times. Signing two messages with one leaf can leak the key, so the signer counts leaves and refuses a ninth signature.
 - **Message:** a digest. Each element is 16 base-4 digits, lowest first, from its canonical value (the 16th is 0 or 1): 128 digits. The checksum `sum(3 - digit)` adds 5 more, lowest first. So there are **133 chains**.
+- **Secrets** come from one 8-element master digest. `seed` is the first 4 of `hash(KEYGEN, [master, 0xFFFFFF])`, and chain `c` of leaf `k` starts at the first 4 of `hash(KEYGEN, [master, k, c])`. Signing the last message again reuses its leaf. A wallet must save how many leaves it has used.
 - **Chain values** are 4 elements. Step `s` (0, 1, 2) of chain `c` of leaf `k`: `x' = first 4 of C([x, 0,0,0,0], [CHAIN, k, c, s, seed])`, where `seed` is the key's 4 public elements.
 - A signature gives chain `c` at step `digit`; the verifier walks the other `3 - digit` steps.
 - **Leaf** = `hash(OTS_KEY, [seed, k,0,0,0, all 133 chain ends])`.
@@ -38,7 +39,7 @@ Winternitz one-time signatures, base 4, under a small Merkle tree.
 ## Coins
 
 - A **coin** is `id` (digest), `owner` (address), `amount` (1 to `2^60 - 1`). Its leaf is `hash(COIN, [id, owner, [amount]])`.
-- Each strand keeps its coins in a tree of depth **16**. Empty leaves are eight zeros. Nodes are `C(left, right)` with no domain: depth is fixed, so a node can't pass for a leaf. Leaves come from `hash(COIN, ..)`.
+- Each strand keeps its coins in a tree of depth **16**. Empty leaves are eight zeros. Nodes are `C(left, right)` with no domain: depth is fixed, so a node can't pass for a leaf. Bit `i` of a slot, lowest first, is 1 when the node at height `i` is a right child. Leaves come from `hash(COIN, ..)`.
 - A new coin takes the lowest empty slot. The proof only requires the slot to have been empty.
 
 ## Payments
