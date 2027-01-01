@@ -3,6 +3,7 @@
 pub mod block;
 pub mod field;
 pub mod header;
+pub mod node;
 pub mod sig;
 pub mod strand;
 pub mod tree;

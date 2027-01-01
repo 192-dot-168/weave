@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use p3_field::PrimeCharacteristicRing;
 use weave_ledger::field::LIMB_BITS;
-use weave_ledger::header::Header;
+use weave_ledger::header::{Header, state};
 use weave_ledger::sig::{CHAINS, KEY_DEPTH, Signature};
 use weave_ledger::strand::{
     ANY_CROSSING, Coin, MAX_INPUTS, MAX_OUTPUTS, MAX_PAYMENTS, MAX_SENT, PaymentTrace, Trace,
@@ -220,15 +220,4 @@ pub fn sum(terms: &[(i64, u64)]) -> [i64; 3] {
         let limb = |n: u64| (n >> (LIMB_BITS as usize * i) & ((1 << LIMB_BITS) - 1)) as i64;
         terms.iter().map(|&(sign, n)| sign * limb(n)).sum()
     })
-}
-
-/// A place on a strand: `[side, strand, block id, chain]`.
-pub fn state(side: Side, header: &Header, chain: &Digest) -> Result<Vec<F>> {
-    let mut out = vec![
-        F::from_usize(side as usize),
-        F::from_u32(header.strand[side]),
-    ];
-    out.extend(header.id()?);
-    out.extend(chain);
-    Ok(out)
 }

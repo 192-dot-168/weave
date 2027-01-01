@@ -1,6 +1,6 @@
 //! Making and checking blocks. See `SPEC.md`, "A block" and "The lattice".
 
-use crate::field::{Digest, Domain, F, hash};
+use crate::field::{Digest, Domain, hash};
 use crate::header::{Header, Lattice, Supply};
 use crate::sig::{Key, Signature};
 use crate::strand::{Coin, MAX_PAYMENTS, Place, Signed, Strand, Trace, list_digest};

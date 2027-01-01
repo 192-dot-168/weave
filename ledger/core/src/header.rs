@@ -43,6 +43,23 @@ impl Header {
     }
 }
 
+/// A place on a strand, as strand proofs name it: `[side, strand, block id, chain]`.
+pub fn state(side: Side, header: &Header, chain: &Digest) -> Result<Vec<F>> {
+    let mut out = vec![
+        F::from_usize(side as usize),
+        F::from_u32(header.strand[side]),
+    ];
+    out.extend(header.id()?);
+    out.extend(chain);
+    Ok(out)
+}
+
+/// Checks proofs that a strand is sound from one state to another.
+pub trait HistoryVerifier {
+    type History;
+    fn verify(&self, history: &Self::History, from: &[F], to: &[F], blocks: u64) -> Result<()>;
+}
+
 /// The lattice's shape for a fixed width.
 #[derive(Clone, Copy, Debug)]
 pub struct Lattice {
