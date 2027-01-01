@@ -1,5 +1,5 @@
 // Canonical C_P helical cylinder lattice math, full-history MVP simulator
-// (matching `src/` and `zk/host/src/sim.rs`), and JSON/JSONL importer.
+// (matching `mvp/src/` and `mvp/zk/host/src/sim.rs`), and JSON/JSONL importer.
 
 export function mod(a, m) {
   const r = a % m;
@@ -116,7 +116,7 @@ function simSig(domain, obj) {
 }
 
 // ---------------------------------------------------------------------------
-// Full-history MVP Simulator (mirrors `zk/host/src/sim.rs`)
+// Full-history MVP Simulator (mirrors `mvp/zk/host/src/sim.rs`)
 // ---------------------------------------------------------------------------
 
 const USERS = 3;

@@ -1,0 +1,23 @@
+[package]
+name = "weave"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = [".", "zk/host"]
+exclude = ["zk/guest"]
+resolver = "3"
+
+[features]
+default = ["testnet"]
+testnet = []
+
+[lints.clippy]
+all = { level = "warn", priority = 1 }
+unwrap_used = "deny"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+borsh = { version = "1", features = ["derive", "de_strict_order"] }
+ed25519-dalek = "2"

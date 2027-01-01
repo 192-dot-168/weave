@@ -8,7 +8,7 @@ Interactive Svelte 5 + SVG + Anime.js v5 visualizer styled after [`doc/img/dag.w
 cargo build --offline --release --manifest-path viz/adapter/Cargo.toml
 ```
 
-`viz/adapter` is its own Cargo workspace linking directly to `weave = { path = "../.." }`. It uses real `blake3` commitments, real `ed25519` signatures, and `NativeProver` (which runs `weave::predicate::check`), matching `zk/host/src/sim.rs` verbatim.
+`viz/adapter` is its own Cargo workspace linking directly to `weave = { path = "../../mvp" }`. It uses real `blake3` commitments, real `ed25519` signatures, and `NativeProver` (which runs `weave::predicate::check`), matching `mvp/zk/host/src/sim.rs` verbatim.
 
 ## Run the visualizer
 

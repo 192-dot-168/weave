@@ -9,4 +9,4 @@ publish = false
 [dependencies]
 anyhow = "1"
 ed25519-dalek = "2"
-weave = { path = "../.." }
+weave = { path = "../../mvp" }

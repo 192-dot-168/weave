@@ -242,7 +242,7 @@
           ? world.source === 'weave-crate'
             ? 'Pulled live from the root weave crate (real BLAKE3, Ed25519, predicate::check)'
             : 'Loaded from JSON/JSONL export'
-          : 'Simulated locally matching zk/host/src/sim.rs (deterministic stand-in hashes)'}
+          : 'Simulated locally matching mvp/zk/host/src/sim.rs (deterministic stand-in hashes)'}
       >
         {world.mode === 'real' ? (world.source === 'weave-crate' ? 'MVP' : 'REAL') : 'SIM'}
       </span>

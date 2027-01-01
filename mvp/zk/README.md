@@ -3,7 +3,7 @@
 - `guest/`: the SP1 program. Runs `weave::predicate::check` and recursively verifies both parent proofs.
 - `host/`: the SP1 prover behind `weave::prover::Prover`, plus a demo that simulates all 9 shards.
 
-Needs SP1 6.10.0 (`cargo-prove` and the `succinct` toolchain) and `protoc`.
+Run everything from `mvp/`. Needs SP1 6.10.0 (`cargo-prove` and the `succinct` toolchain) and `protoc`.
 
 ```sh
 export PROTOC=$HOME/.sp1/protoc/bin/protoc PATH="$HOME/.sp1/bin:$PATH"

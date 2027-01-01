@@ -2,7 +2,7 @@
 //! real genesis vertices, headers, signatures, `PublicValues` (from `predicate::check`),
 //! and transactions as JSONL for the Svelte DAG visualizer.
 //!
-//! Matches `zk/host/src/sim.rs` verbatim without touching Claude's files or running SP1.
+//! Matches `mvp/zk/host/src/sim.rs` verbatim without touching Claude's files or running SP1.
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use weave::{Hash, SigningKey};
 
 const USERS: u8 = 3;
 
-/// Demo keys matching `zk/host/src/sim.rs` (not secrets).
+/// Demo keys matching `mvp/zk/host/src/sim.rs` (not secrets).
 fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
@@ -74,7 +74,7 @@ fn side_name(side: Side) -> &'static str {
 }
 
 /// Spends up to two coins of `from`: change stays, the rest crosses to the other strand.
-/// Mirrors `zk/host/src/sim.rs::transfer`.
+/// Mirrors `mvp/zk/host/src/sim.rs::transfer`.
 fn transfer(pool: &Pool, from: Side, genesis: &Hash, coord: &Coord) -> Result<Transaction> {
     let coins: Vec<(Hash, Utxo)> = pool.iter().take(2).map(|(i, u)| (*i, *u)).collect();
     let keys: Vec<SigningKey> = coins
