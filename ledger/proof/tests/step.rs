@@ -10,10 +10,10 @@ use weave_ledger::field::Digest;
 use weave_ledger::sig::Key;
 use weave_ledger::strand::{ANY_CROSSING, Coin, Output, Payment, Signed, Strand};
 use weave_ledger::{F, Pair, Side};
-use weave_proof::prove::{Security, StepProver};
+use weave_proof::prove::{Prover, Security};
 use weave_proof::witness::Witness;
 
-static PROVER: LazyLock<StepProver> = LazyLock::new(|| StepProver::new(Security::TOY).unwrap());
+static PROVER: LazyLock<Prover> = LazyLock::new(|| Prover::new(Security::TOY).unwrap());
 
 fn digest(n: u32) -> Digest {
     std::array::from_fn(|i| F::from_u32(1000 * n + i as u32 + 1))
@@ -133,12 +133,129 @@ fn an_honest_block_can_be_proved() {
         let start = Instant::now();
         let proof = PROVER.prove(&w[side]).unwrap();
         println!("prove {:?}", start.elapsed());
-        PROVER
-            .verifier()
-            .verify(&proof.proof, &proof.statement)
-            .unwrap();
-        let mut wrong = proof.statement.clone();
-        wrong[5] += F::ONE;
-        assert!(PROVER.verifier().verify(&proof.proof, &wrong).is_err());
+        PROVER.verify_one(&proof).unwrap();
+        for i in 0..proof.statement.len() {
+            let mut wrong = proof.statement.clone();
+            wrong[i] += F::ONE;
+            assert!(
+                PROVER
+                    .verifier(0)
+                    .unwrap()
+                    .verify(&proof.proof, &wrong)
+                    .is_err()
+            );
+        }
+    }
+}
+
+/// Rewrites the new header so that it agrees with itself after a lie.
+fn reheader(w: &mut Witness) {
+    w.new_elements = w.new.elements().unwrap();
+    w.old_elements = w.old.elements().unwrap();
+}
+
+/// Each lie on its own, in the strand's own half of the block or in what it receives.
+#[test]
+fn every_lie_is_refused() {
+    type Lie = (&'static str, fn(&mut Witness));
+    let lies: &[Lie] = &[
+        ("another key signed", |w| {
+            w.payments[0].inputs[0].signature = w.payments[1].inputs[0].signature.clone()
+        }),
+        ("signature chain changed", |w| {
+            w.payments[0].inputs[0].signature.chains[132][0] += F::ONE
+        }),
+        ("signature from another leaf", |w| {
+            w.payments[0].inputs[0].signature.leaf ^= 1
+        }),
+        ("richer input", |w| w.payments[0].inputs[0].coin.amount += 1),
+        ("input owner swapped", |w| {
+            w.payments[0].inputs[0].coin.owner = w.payments[1].inputs[0].coin.owner
+        }),
+        ("input never spent", |w| {
+            w.payments[0].inputs[0].used = false
+        }),
+        ("input from another slot", |w| {
+            w.payments[0].inputs[0].path.slot ^= 1
+        }),
+        ("payee swapped", |w| {
+            w.payments[0].outputs[0].owner = w.payments[0].outputs[1].owner
+        }),
+        ("output crosses instead of staying", |w| {
+            w.payments[0].outputs[1].stays = false;
+            w.payments[0].outputs[1].crosses = true;
+        }),
+        ("output both stays and crosses", |w| {
+            w.payments[0].outputs[1].crosses = true
+        }),
+        ("output dropped", |w| w.payments[0].outputs[1].stays = false),
+        ("bigger output", |w| w.payments[0].outputs[1].amount += 1),
+        ("worthless extra output", |w| {
+            w.payments[0].outputs[2].stays = true
+        }),
+        ("smaller fee", |w| w.payments[0].fee -= 1),
+        ("expiry moved", |w| w.payments[0].expiry += 1),
+        ("crossing strand left open", |w| {
+            w.payments[0].any_crossing = true
+        }),
+        ("payment left out", |w| {
+            w.payments[0].inputs[0].used = false;
+            w.payments[0]
+                .outputs
+                .iter_mut()
+                .for_each(|o| (o.stays, o.crosses) = (false, false));
+            w.payments[0].fee = 0;
+        }),
+        ("arriving coin ignored", |w| w.received[0].used = false),
+        ("arriving coin richer", |w| w.received[0].coin.amount += 1),
+        ("arriving coin taken", |w| {
+            w.received[0].coin.owner[0] += F::ONE
+        }),
+        ("extra arriving coin", |w| {
+            w.received[1] = w.received[0].clone();
+            w.received[1].path.slot ^= 8;
+        }),
+        ("arriving coin over another", |w| {
+            w.received[0].path.slot ^= 1
+        }),
+        ("total raised", |w| w.new.total[w.side] += 1),
+        ("total lowered", |w| w.new.total[w.side] -= 1),
+        ("old total raised", |w| w.old.total[w.side] += 1),
+        ("coins replaced", |w| w.new.root[w.side][0] += F::ONE),
+        ("old coins replaced", |w| w.old.root[w.side][0] += F::ONE),
+        ("sent list changed", |w| w.new.sent[w.side][0] += F::ONE),
+        ("arriving list changed", |w| {
+            w.new.sent[w.side.other()][0] += F::ONE
+        }),
+        ("parent changed", |w| w.new.parent[w.side][7] += F::ONE),
+        ("layer skipped", |w| w.new.layer += 1),
+        ("moved to another strand", |w| w.new.strand[w.side] += 1),
+        ("crossing another strand", |w| {
+            w.new.strand[w.side.other()] += 1
+        }),
+        ("another chain", |w| w.chain[0] += F::ONE),
+        ("the other side's claim", |w| w.side = w.side.other()),
+    ];
+    for w in busy().0 {
+        PROVER.check(&w).unwrap();
+        for (name, lie) in lies {
+            let mut bad = w.clone();
+            lie(&mut bad);
+            reheader(&mut bad);
+            assert!(PROVER.check(&bad).is_err(), "{:?} accepted: {name}", w.side);
+        }
+    }
+}
+
+/// The header may change freely where a strand's claim has nothing to say.
+#[test]
+fn the_other_strand_is_not_looked_at() {
+    for mut w in busy().0 {
+        let other = w.side.other();
+        w.new.root[other][0] += F::ONE;
+        w.new.total[other] += 1;
+        w.new.body[0] += F::ONE;
+        reheader(&mut w);
+        PROVER.check(&w).unwrap();
     }
 }

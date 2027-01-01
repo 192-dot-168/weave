@@ -4,8 +4,8 @@ use crate::claim;
 use crate::gadget::{Built, Quad};
 use crate::witness::Witness;
 use anyhow::{Context, Result, anyhow, ensure};
-use p3_circuit::StateTransitionLayout;
 use p3_circuit::ops::Poseidon2Config;
+use p3_circuit::{StateTransitionLayout, Traces};
 use p3_circuit_prover::common::{NpoAirBuilder, NpoPreprocessor};
 use p3_circuit_prover::{
     BatchStarkProof, BatchStarkProver, CircuitVerifier, ConstraintProfile, Poseidon2Preprocessor,
@@ -13,13 +13,13 @@ use p3_circuit_prover::{
     StatementProver, TablePacking, poseidon2_air_builders, recompose_air_builders,
 };
 use p3_field::PrimeField64;
-use p3_recursion::artifact::ArtifactLimits;
+use p3_recursion::artifact::{ArtifactLimits, PortableArtifactExport};
 use p3_recursion::builtin_config::{
     FriConfigV1, KoalaBearD4Poseidon2BinaryConfig, SuiteIdV1, koala_bear_d4_poseidon2_binary,
 };
 use p3_recursion::{
-    BatchOnly, FriRecursionBackend, ProveNextLayerParams, TrustedPreparedAggregation,
-    TrustedPreparedInput, TrustedPreparedSource,
+    BatchOnly, FriRecursionBackend, FriRecursionBackendForExt, ProveNextLayerParams,
+    TrustedPreparedAggregation, TrustedPreparedInput, TrustedPreparedSource,
 };
 use weave_ledger::F;
 use weave_ledger::header::HistoryVerifier;
@@ -33,7 +33,7 @@ type Merge = TrustedPreparedAggregation<
     Config,
     BatchOnly,
     BatchOnly,
-    FriRecursionBackend<16, 8>,
+    FriRecursionBackendForExt<4, 16, 8>,
     4,
 >;
 
@@ -83,33 +83,31 @@ pub struct Proof {
     pub proof: BatchStarkProof<Config>,
 }
 
-/// Proves single blocks.
-pub struct StepProver {
-    built: Built<Witness>,
+/// Proves runs of one circuit.
+pub struct CircuitProver<W> {
+    built: Built<W>,
     prepared: PreparedCircuitProver<Config>,
 }
 
-impl StepProver {
-    pub fn new(security: Security) -> Result<Self> {
-        let built = claim::build()?;
+impl<W> CircuitProver<W> {
+    pub fn new(built: Built<W>, security: Security) -> Result<Self> {
+        let schema = &built.schema;
         let prep: Vec<Box<dyn NpoPreprocessor<F>>> = vec![
             Box::new(Poseidon2Preprocessor),
             Box::new(RecomposePreprocessor::new(true)),
-            Box::new(StatementPreprocessor::new(built.schema.clone())),
+            Box::new(StatementPreprocessor::new(schema.clone())),
         ];
         let mut airs: Vec<Box<dyn NpoAirBuilder<Config, 4>>> = poseidon2_air_builders();
         airs.extend(recompose_air_builders(1, true));
-        airs.push(Box::new(StatementAirBuilder::<4>::new(
-            built.schema.clone(),
-        )));
+        airs.push(Box::new(StatementAirBuilder::<4>::new(schema.clone())));
         let packing = TablePacking::new(2, 4).with_min_trace_height(32);
         let mut prover = BatchStarkProver::new(security.config()?).with_table_packing(packing);
         prover.register_poseidon2_table::<4>(POSEIDON);
         prover.register_recompose_table::<4>(true);
-        prover.register_table_prover(Box::new(StatementProver::<4>::new(built.schema.clone())));
+        prover.register_table_prover(Box::new(StatementProver::<4>::new(schema.clone())));
         let prepared = prover
             .prepare_circuit::<Quad, 4>(&built.circuit, &prep, &airs, ConstraintProfile::Standard)
-            .map_err(|e| anyhow!("preparing the step circuit: {e}"))?;
+            .map_err(|e| anyhow!("preparing the circuit: {e}"))?;
         Ok(Self { built, prepared })
     }
 
@@ -117,42 +115,26 @@ impl StepProver {
         self.prepared.verifier()
     }
 
-    /// Runs the claim without proving it.
-    pub fn check(&self, witness: &Witness) -> Result<()> {
+    /// Runs the circuit without proving it. Fails if any constraint does not hold.
+    pub fn run(&self, witness: &W) -> Result<Traces<Quad>> {
         let mut runner = self.built.circuit.runner();
         runner
             .set_public_inputs(&self.built.inputs(witness))
             .map_err(|e| anyhow!("{e}"))?;
-        runner
-            .run()
-            .map(drop)
-            .map_err(|e| anyhow!("the claim is false: {e}"))
+        runner.run().map_err(|e| anyhow!("the claim is false: {e}"))
     }
 
-    pub fn prove(&self, witness: &Witness) -> Result<Proof> {
-        let mut runner = self.built.circuit.runner();
-        runner
-            .set_public_inputs(&self.built.inputs(witness))
-            .map_err(|e| anyhow!("{e}"))?;
-        let traces = runner
-            .run()
-            .map_err(|e| anyhow!("the claim is false: {e}"))?;
-        let proof = self
-            .prepared
-            .prove(&traces)
-            .map_err(|e| anyhow!("proving: {e}"))?;
-        Ok(Proof {
-            level: 0,
-            statement: witness.statement()?,
-            proof,
-        })
+    pub fn prove(&self, traces: &Traces<Quad>) -> Result<BatchStarkProof<Config>> {
+        self.prepared
+            .prove(traces)
+            .map_err(|e| anyhow!("proving: {e}"))
     }
 }
 
 /// Proves blocks and merges proofs. Everyone who checks proofs needs one too, for the verifiers.
 pub struct Prover {
     security: Security,
-    step: StepProver,
+    step: CircuitProver<Witness>,
     /// `merges[k]` turns two proofs of level `k` into one of level `k + 1`.
     merges: Vec<Merge>,
 }
@@ -164,13 +146,24 @@ impl Prover {
     pub fn new(security: Security) -> Result<Self> {
         Ok(Self {
             security,
-            step: StepProver::new(security)?,
+            step: CircuitProver::new(claim::build()?, security)?,
             merges: Vec::new(),
         })
     }
 
-    pub fn step(&self) -> &StepProver {
-        &self.step
+    /// Runs the claim about one block without proving it.
+    pub fn check(&self, witness: &Witness) -> Result<()> {
+        self.step.run(witness).map(drop)
+    }
+
+    /// Proves one block.
+    pub fn prove(&self, witness: &Witness) -> Result<Proof> {
+        let proof = self.step.prove(&self.step.run(witness)?)?;
+        Ok(Proof {
+            level: 0,
+            statement: witness.statement()?,
+            proof,
+        })
     }
 
     pub fn verifier(&self, level: usize) -> Result<Verifier> {
@@ -188,6 +181,14 @@ impl Prover {
         self.verifier(proof.level)?
             .verify(&proof.proof, &proof.statement)
             .map_err(|e| anyhow!("the proof does not verify: {e}"))
+    }
+
+    /// Bytes this proof takes on the wire.
+    pub fn size(&self, proof: &Proof) -> Result<usize> {
+        self.verifier(proof.level)?
+            .encode_proof_artifact(&proof.proof, ArtifactLimits::default())
+            .map(|bytes| bytes.len())
+            .map_err(|e| anyhow!("encoding: {e}"))
     }
 
     /// One proof for two adjacent stretches of the same strand and level.
@@ -227,7 +228,7 @@ impl Prover {
             statement: &p.statement,
         });
         let layout = StateTransitionLayout::try_new(claim::state_schema()?, COUNT_BITS)?;
-        let backend = FriRecursionBackend::new(POSEIDON).for_extension_degree::<4>();
+        let backend = FriRecursionBackend::<16, 8>::new(POSEIDON).for_extension_degree::<4>();
         let config = self.security.config()?;
         Merge::new_state_transition(
             l,
@@ -281,5 +282,55 @@ impl HistoryVerifier for Prover {
             "the proofs cover {count} blocks, not {blocks}"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::gadget::{Gadget, quads};
+    use p3_circuit::StatementExport;
+    use p3_field::PrimeCharacteristicRing;
+    use weave_ledger::field::{Digest, compress};
+
+    /// A prover who hashes something other than what the rest of the circuit says must be caught,
+    /// whichever of the four input quads differs.
+    #[test]
+    fn every_hash_input_is_bound() {
+        type W = (Digest, Digest);
+        let mut g = Gadget::<W>::default();
+        let a = g.digest(|w| w.0);
+        let b = g.digest(|w| w.1);
+        let out = g.compress(a, b).unwrap();
+        let built = g.build(&out.map(StatementExport::Extension)).unwrap();
+        let prover = CircuitProver::new(built, Security::TOY).unwrap();
+
+        let real: W = ([F::from_u32(7); 8], [F::from_u32(8); 8]);
+        let traces = prover.run(&real).unwrap();
+        let statement = compress(&real.0, &real.1);
+        let honest = prover.prove(&traces).unwrap();
+        prover.verifier().verify(&honest, &statement).unwrap();
+
+        for quad in 0..4 {
+            let mut traces = prover.run(&real).unwrap();
+            assert_eq!(
+                traces.public_trace.values[quad],
+                [quads(&real.0), quads(&real.1)].concat()[quad]
+            );
+            traces.public_trace.values[quad] += Quad::ONE;
+            // The prover may notice by itself; if not, the verifier must.
+            let forged =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prover.prove(&traces)));
+            if let Ok(Ok(proof)) = forged {
+                assert!(
+                    prover.verifier().verify(&proof, &statement).is_err(),
+                    "input {quad} is unbound"
+                );
+                println!("input {quad}: refused by the verifier");
+            } else {
+                println!("input {quad}: refused by the prover");
+            }
+        }
     }
 }
