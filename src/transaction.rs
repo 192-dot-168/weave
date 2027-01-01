@@ -1,308 +1,112 @@
-use anyhow::{Result, ensure};
+//! UTxO transactions over a block's two strands (inv 7, 8, 9).
+
+use crate::hash::{Hash, domain_hash};
+use crate::lattice::{Coord, Side};
+use crate::state::{Pool, PublicKey, Sig, Utxo};
+use anyhow::{Context, Result, ensure};
 use borsh::{BorshDeserialize, BorshSerialize};
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use std::cmp::Ordering;
-use std::hash::{Hash as StdHash, Hasher};
+use ed25519_dalek::SigningKey;
 
-pub type Amount = u64;
-pub type Nonce = u64;
-
-/// Account-based transfer transaction authenticated with an Ed25519 signature.
-#[derive(
-    BorshDeserialize, BorshSerialize, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash,
-)]
-pub struct Transaction {
-    pub from: PublicKey,
-    pub to: PublicKey,
-    pub amount: Amount,
-    pub nonce: Nonce,
-    pub signature: TxSignature,
+#[derive(BorshSerialize, BorshDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+    /// Which of the block's two strands it spends from.
+    pub side: Side,
+    pub id: Hash,
 }
 
-crate::domain_hash!(Transaction);
+#[derive(BorshSerialize, BorshDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub side: Side,
+    pub owner: PublicKey,
+    pub amount: u64,
+}
+
+#[derive(BorshSerialize, BorshDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Transaction {
+    pub inputs: Vec<Input>,
+    pub outputs: Vec<Output>,
+    /// `signatures[i]` authorises `inputs[i]`.
+    pub signatures: Vec<Sig>,
+}
 
 impl Transaction {
-    pub fn new(from: PublicKey, to: PublicKey, amount: Amount, nonce: Nonce) -> Self {
-        Self {
-            from,
-            to,
-            amount,
-            nonce,
-            signature: TxSignature::default(),
-        }
+    /// The signed message and txid. Binds genesis, the concrete strands (l, r but not t),
+    /// all inputs and all outputs (inv 8).
+    pub fn sighash(&self, genesis: &Hash, coord: &Coord) -> Hash {
+        domain_hash(
+            "sighash",
+            &(genesis, coord.l, coord.r, &self.inputs, &self.outputs),
+        )
     }
 
-    pub fn new_signed(
-        signing_key: &SigningKey,
-        to: PublicKey,
-        amount: Amount,
-        nonce: Nonce,
-    ) -> Result<Self> {
-        let mut tx = Self::new(PublicKey(signing_key.verifying_key()), to, amount, nonce);
-        tx.sign(signing_key)?;
-        Ok(tx)
+    /// Id of the `index`th output of transaction `txid` (inv 7).
+    pub fn output_id(txid: &Hash, index: u32) -> Hash {
+        domain_hash("utxo", &(txid, index))
     }
 
-    /// Canonical Borsh-encoded payload covered by the transaction signature.
-    pub fn signing_bytes(&self) -> Result<Vec<u8>> {
-        Ok(borsh::to_vec(&(
-            &self.from,
-            &self.to,
-            self.amount,
-            self.nonce,
-        ))?)
-    }
-
-    /// Sign the transaction with `signing_key`, verifying it matches `self.from`.
-    pub fn sign(&mut self, signing_key: &SigningKey) -> Result<()> {
-        ensure!(
-            signing_key.verifying_key() == self.from.0,
-            "Signing key does not match transaction sender"
-        );
-        let msg = self.signing_bytes()?;
-        self.signature = TxSignature(signing_key.sign(&msg));
-        Ok(())
-    }
-
-    /// Strictly verify the Ed25519 signature against `self.from`.
-    pub fn verify(&self) -> Result<()> {
-        let msg = self.signing_bytes()?;
-        self.from.0.verify_strict(&msg, &self.signature.0)?;
-        Ok(())
+    /// Replaces the signatures; `keys[i]` must own `inputs[i]`.
+    pub fn sign(&mut self, genesis: &Hash, coord: &Coord, keys: &[&SigningKey]) {
+        let message = self.sighash(genesis, coord);
+        self.signatures = keys.iter().map(|k| Sig::sign(k, &message)).collect();
     }
 }
 
-/// Ed25519 verifying key identifying an account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::From)]
-pub struct PublicKey(pub VerifyingKey);
+/// Validates and applies `tx` to the pools of `Left(coord.l)` and `Right(coord.r)`.
+/// On error the pools may be partially updated and must be discarded.
+pub fn apply(
+    tx: &Transaction,
+    genesis: &Hash,
+    coord: &Coord,
+    left: &mut Pool,
+    right: &mut Pool,
+) -> Result<()> {
+    ensure!(!tx.inputs.is_empty(), "transaction has no inputs");
+    ensure!(!tx.outputs.is_empty(), "transaction has no outputs");
+    ensure!(
+        tx.signatures.len() == tx.inputs.len(),
+        "signature count does not match input count"
+    );
+    let txid = tx.sighash(genesis, coord);
 
-impl PublicKey {
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        self.0.as_bytes()
-    }
-}
-
-impl Default for PublicKey {
-    fn default() -> Self {
-        Self(SigningKey::from_bytes(&[0u8; 32]).verifying_key())
-    }
-}
-
-impl StdHash for PublicKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.as_bytes().hash(state);
-    }
-}
-
-impl PartialOrd for PublicKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PublicKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.as_bytes().cmp(other.0.as_bytes())
-    }
-}
-
-impl BorshSerialize for PublicKey {
-    fn serialize<W: std::io::prelude::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        writer.write_all(self.0.as_bytes())
-    }
-}
-
-impl BorshDeserialize for PublicKey {
-    fn deserialize(buf: &mut &[u8]) -> std::io::Result<Self> {
-        let bytes = <[u8; 32]>::deserialize(buf)?;
-        VerifyingKey::from_bytes(&bytes)
-            .map(Self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }
-
-    fn deserialize_reader<R: std::io::prelude::Read>(reader: &mut R) -> std::io::Result<Self> {
-        let mut bytes = [0u8; 32];
-        reader.read_exact(&mut bytes)?;
-        VerifyingKey::from_bytes(&bytes)
-            .map(Self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }
-}
-
-/// Ed25519 signature authorizing a transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::From)]
-pub struct TxSignature(pub Signature);
-
-impl Default for TxSignature {
-    fn default() -> Self {
-        Self(Signature::from_bytes(&[0u8; 64]))
-    }
-}
-
-impl StdHash for TxSignature {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.to_bytes().hash(state);
-    }
-}
-
-impl PartialOrd for TxSignature {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TxSignature {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.to_bytes().cmp(&other.0.to_bytes())
-    }
-}
-
-impl BorshSerialize for TxSignature {
-    fn serialize<W: std::io::prelude::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        writer.write_all(&self.0.to_bytes())
-    }
-}
-
-impl BorshDeserialize for TxSignature {
-    fn deserialize(buf: &mut &[u8]) -> std::io::Result<Self> {
-        let bytes = <[u8; 64]>::deserialize(buf)?;
-        Ok(Self(Signature::from_bytes(&bytes)))
-    }
-
-    fn deserialize_reader<R: std::io::prelude::Read>(reader: &mut R) -> std::io::Result<Self> {
-        let mut bytes = [0u8; 64];
-        reader.read_exact(&mut bytes)?;
-        Ok(Self(Signature::from_bytes(&bytes)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn sign_and_verify_roundtrip() -> Result<()> {
-        let alice = SigningKey::from_bytes(&[1u8; 32]);
-        let bob = SigningKey::from_bytes(&[2u8; 32]);
-
-        let tx = Transaction::new_signed(&alice, PublicKey(bob.verifying_key()), 500, 1)?;
-        tx.verify()?;
-
-        let bytes = borsh::to_vec(&tx)?;
-        let decoded: Transaction = borsh::from_slice(&bytes)?;
-        assert_eq!(tx, decoded);
-        assert_eq!(tx.hash()?, decoded.hash()?);
-        decoded.verify()?;
-
-        Ok(())
-    }
-
-    #[test]
-    fn hash_set_and_tx_hash() -> Result<()> {
-        let alice = SigningKey::from_bytes(&[4u8; 32]);
-        let bob = SigningKey::from_bytes(&[5u8; 32]);
-
-        let tx1 = Transaction::new_signed(&alice, PublicKey(bob.verifying_key()), 42, 0)?;
-        let tx2 = Transaction::new_signed(&alice, PublicKey(bob.verifying_key()), 42, 1)?;
-
-        assert_ne!(tx1.hash()?, tx2.hash()?);
-
-        let mut set = HashSet::new();
-        assert!(set.insert(tx1.clone()));
-        assert!(!set.insert(tx1));
-        assert!(set.insert(tx2));
-        assert_eq!(set.len(), 2);
-
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_unsigned_wrong_signer_and_tampering() -> Result<()> {
-        let alice = SigningKey::from_bytes(&[1u8; 32]);
-        let bob = SigningKey::from_bytes(&[2u8; 32]);
-        let mallory = SigningKey::from_bytes(&[3u8; 32]);
-
-        let unsigned = Transaction::default();
-        assert!(unsigned.verify().is_err());
-
-        let mut tx = Transaction::new(
-            PublicKey(alice.verifying_key()),
-            PublicKey(bob.verifying_key()),
-            100,
-            0,
-        );
-        assert!(tx.verify().is_err());
-
-        // Signing with a different key is rejected by `sign`.
-        assert!(tx.sign(&mallory).is_err());
-
-        // Valid signature becomes invalid after tampering with any signed field.
-        tx.sign(&alice)?;
-        tx.verify()?;
-
-        let mut tampered_amount = tx.clone();
-        tampered_amount.amount = 101;
-        assert!(tampered_amount.verify().is_err());
-
-        let mut tampered_nonce = tx.clone();
-        tampered_nonce.nonce = 1;
-        assert!(tampered_nonce.verify().is_err());
-
-        let mut tampered_to = tx.clone();
-        tampered_to.to = PublicKey(mallory.verifying_key());
-        assert!(tampered_to.verify().is_err());
-
-        let mut tampered_from = tx;
-        tampered_from.from = PublicKey(mallory.verifying_key());
-        assert!(tampered_from.verify().is_err());
-
-        Ok(())
-    }
-
-    #[test]
-    fn block_with_transactions_roundtrip() -> Result<()> {
-        use crate::block::{AuthorityKey, Block};
-
-        let authority = SigningKey::from_bytes(&[10u8; 32]);
-        let alice = SigningKey::from_bytes(&[11u8; 32]);
-        let bob = SigningKey::from_bytes(&[12u8; 32]);
-
-        let tx1 = Transaction::new_signed(&alice, PublicKey(bob.verifying_key()), 10, 0)?;
-        let tx2 = Transaction::new_signed(&bob, PublicKey(alice.verifying_key()), 5, 0)?;
-
-        let mut block = Block {
-            inputs: HashSet::from([tx1, tx2]),
-            ..Default::default()
+    let mut sum_in = 0u64;
+    for (input, sig) in tx.inputs.iter().zip(&tx.signatures) {
+        let pool = match input.side {
+            Side::Left => &mut *left,
+            Side::Right => &mut *right,
         };
-        block.sign(&authority)?;
-        block.verify_authority(&AuthorityKey(authority.verifying_key()))?;
-
-        let bytes = borsh::to_vec(&block)?;
-        let decoded: Block = borsh::from_slice(&bytes)?;
-        assert_eq!(block, decoded);
-        decoded.verify_authority(&AuthorityKey(authority.verifying_key()))?;
-        for tx in &decoded.inputs {
-            tx.verify()?;
-        }
-
-        Ok(())
+        let utxo = pool
+            .remove(&input.id)
+            .context("missing input (unknown or already spent)")?;
+        utxo.owner
+            .verify(&txid, sig)
+            .context("bad owner signature")?;
+        sum_in = sum_in
+            .checked_add(utxo.amount)
+            .context("input sum overflow")?;
     }
 
-    #[test]
-    fn tx_hash_is_domain_separated() -> Result<()> {
-        let alice = SigningKey::from_bytes(&[13u8; 32]);
-        let bob = SigningKey::from_bytes(&[14u8; 32]);
-        let tx = Transaction::new_signed(&alice, PublicKey(bob.verifying_key()), 77, 2)?;
+    let mut sum_out = 0u64;
+    for output in &tx.outputs {
+        ensure!(output.amount > 0, "zero output amount");
+        sum_out = sum_out
+            .checked_add(output.amount)
+            .context("output sum overflow")?;
+    }
+    ensure!(sum_in == sum_out, "unbalanced transaction");
 
-        let domain = format!(
-            "weave::transaction::Transaction v{}",
-            env!("CARGO_PKG_VERSION_MAJOR")
+    for (index, output) in (0u32..).zip(&tx.outputs) {
+        let pool = match output.side {
+            Side::Left => &mut *left,
+            Side::Right => &mut *right,
+        };
+        let utxo = Utxo {
+            owner: output.owner,
+            amount: output.amount,
+        };
+        ensure!(
+            pool.insert(Transaction::output_id(&txid, index), utxo),
+            "output id already exists"
         );
-        let mut expected_input = domain.into_bytes();
-        expected_input.extend_from_slice(&borsh::to_vec(&tx)?);
-
-        assert_eq!(tx.hash()?, blake3::hash(&expected_input));
-        Ok(())
     }
+    Ok(())
 }

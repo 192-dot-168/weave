@@ -1,0 +1,42 @@
+:root {
+  --bg: #141416;
+  --bg-bar: #1a1b1f;
+  --bg-panel: #18191d;
+  --bg-card: #202227;
+  --bg-hover: #292c33;
+  --border: #2c2f36;
+  --border-strong: #3d424d;
+  --text: #e6e7ea;
+  --text-dim: #9aa0ab;
+  --text-faint: #6c727e;
+  --cyan: #00d4e6;
+  --cyan-dim: rgba(0, 212, 230, 0.14);
+  --red: #e64545;
+  --red-dim: rgba(230, 69, 69, 0.14);
+  --amber: #e5a93c;
+  --green: #42c985;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  overflow: hidden;
+}
+
+button,
+select {
+  font: inherit;
+}

@@ -5,10 +5,8 @@ use crate::{
 use anyhow::{Context, Ok, Result, ensure};
 use blake3::Hash;
 use petgraph::{Direction, stable_graph::StableDiGraph, visit::EdgeRef};
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::{Debug, Formatter},
-};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::fmt::{Debug, Formatter};
 
 #[derive(Clone)]
 pub struct BlockMetadata {
@@ -19,7 +17,7 @@ pub struct BlockMetadata {
 }
 
 pub fn get_block_metadata(
-    set: &HashMap<Hash, BlockMetadata>,
+    set: &FxHashMap<Hash, BlockMetadata>,
     hash: Hash,
 ) -> Result<&BlockMetadata> {
     set.get(&hash).context(format!("Block {} not found.", hash))
@@ -37,7 +35,7 @@ impl Debug for BlockMetadata {
 pub struct FullStore {
     start: Height,
     dag: StableDiGraph<Hash, Chirality>,
-    set: HashMap<Hash, BlockMetadata>,
+    set: FxHashMap<Hash, BlockMetadata>,
     current_epoch: EpochDetails,
 }
 
@@ -106,7 +104,7 @@ impl FullStore {
         let mut dag = StableDiGraph::new();
         let hash = init_block.hash()?;
         let node = dag.add_node(hash);
-        let mut set = HashMap::new();
+        let mut set = FxHashMap::default();
         let current_epoch = init_block
             .header
             .epoch
@@ -134,18 +132,18 @@ impl FullStore {
         &'a self,
         block: Hash,
         mut update_set: F,
-    ) -> Result<impl Iterator<Item = Result<HashSet<Hash>>> + 'a>
+    ) -> Result<impl Iterator<Item = Result<FxHashSet<Hash>>> + 'a>
     where
-        F: FnMut(&mut HashSet<Hash>) -> Result<()> + 'a,
+        F: FnMut(&mut FxHashSet<Hash>) -> Result<()> + 'a,
     {
-        let mut state = Some(HashSet::from([block]));
+        let mut state = Some(FxHashSet::from_iter([block]));
         Ok(std::iter::from_fn(move || match state.take() {
             Some(mut current) => {
                 if let Err(e) = update_set(&mut current) {
                     return Some(Err(e));
                 }
 
-                let mut next = HashSet::new();
+                let mut next = FxHashSet::default();
                 for hash in &current {
                     match get_block_metadata(&self.set, *hash) {
                         Result::Ok(meta) => {
@@ -181,7 +179,7 @@ impl FullStore {
         }))
     }
 
-    /// Returns a iterator of HashSets with all parent's WHash of the block supplied.
+    /// Returns an iterator of FxHashSets with all parent's WHash of the block supplied.
     /// Parent set can be modified each iteration.
     //       [child]       // argument, iter 0
     //        /    \
@@ -194,14 +192,14 @@ impl FullStore {
         &'a self,
         block: Hash,
         update_set: F,
-    ) -> Result<impl Iterator<Item = Result<HashSet<Hash>>> + 'a>
+    ) -> Result<impl Iterator<Item = Result<FxHashSet<Hash>>> + 'a>
     where
-        F: FnMut(&mut HashSet<Hash>) -> Result<()> + 'a,
+        F: FnMut(&mut FxHashSet<Hash>) -> Result<()> + 'a,
     {
         self.walk::<_, true>(block, update_set)
     }
 
-    /// Returns a iterator of HashSets with all children's WHash of the block supplied.
+    /// Returns an iterator of FxHashSets with all children's WHash of the block supplied.
     /// Children can be modified each iteration.
     //       [parent]       // argument, iter 0
     //        /    \
@@ -214,9 +212,9 @@ impl FullStore {
         &'a self,
         block: Hash,
         update_set: F,
-    ) -> Result<impl Iterator<Item = Result<HashSet<Hash>>> + 'a>
+    ) -> Result<impl Iterator<Item = Result<FxHashSet<Hash>>> + 'a>
     where
-        F: FnMut(&mut HashSet<Hash>) -> Result<()> + 'a,
+        F: FnMut(&mut FxHashSet<Hash>) -> Result<()> + 'a,
     {
         self.walk::<_, false>(block, update_set)
     }

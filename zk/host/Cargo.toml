@@ -1,0 +1,19 @@
+[package]
+name = "weave-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bincode = "1"
+borsh = "1"
+sp1-sdk = { version = "=6.10.0", features = ["blocking"] }
+weave = { path = "../.." }
+
+[build-dependencies]
+sp1-build = "=6.10.0"
+
+[lints.clippy]
+all = { level = "warn", priority = 1 }
+unwrap_used = "deny"
