@@ -1,4 +1,7 @@
-//! Field elements, the compression function and the one hash built on it.
+//! Field elements, and the one hash everything uses.
+//!
+//! The hash is Poseidon2, which is slow to compute but cheap to prove. It works on field elements
+//! rather than bytes, so everything hashed is first laid out as a list of them.
 
 use anyhow::{Result, ensure};
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
@@ -74,51 +77,10 @@ pub fn quad(n: u64) -> Result<[F; 4]> {
     Ok([a, b, c, F::ZERO])
 }
 
-/// A digest as 32 bytes, for display and for files.
-pub fn to_bytes(d: &Digest) -> [u8; 32] {
-    let mut out = [0; 32];
-    for (chunk, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(d) {
-        *chunk = x.as_canonical_u32().to_le_bytes();
-    }
-    out
-}
-
-/// The first four bytes of a digest, for logs.
+/// The first element of a digest in hex, for logs and tests.
 pub fn short(d: &Digest) -> String {
-    to_bytes(d)[..4]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    format!("{:08x}", d[0].as_canonical_u32())
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use p3_field::PrimeField64;
-
-    #[test]
-    fn the_hash_separates_domains_lengths_and_padding() {
-        let one = [F::ONE];
-        let padded = [F::ONE, F::ZERO];
-        assert_ne!(hash(Domain::Coin, &one), hash(Domain::Body, &one));
-        assert_ne!(hash(Domain::Coin, &one), hash(Domain::Coin, &padded));
-        assert_ne!(hash(Domain::Coin, &[]), hash(Domain::Coin, &[F::ZERO]));
-        assert_ne!(
-            compress(&[F::ONE; 8], &[F::ZERO; 8]),
-            compress(&[F::ZERO; 8], &[F::ONE; 8])
-        );
-    }
-
-    #[test]
-    fn limbs_cover_exactly_sixty_bits() {
-        let n = MAX_INT - 1;
-        let back = limbs(n)
-            .unwrap()
-            .iter()
-            .rev()
-            .fold(0, |acc, x| (acc << 20) | x.as_canonical_u64());
-        assert_eq!(back, n);
-        assert!(limbs(MAX_INT).is_err());
-    }
-}
+mod tests;
