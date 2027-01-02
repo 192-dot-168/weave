@@ -12,6 +12,7 @@
 |---|---|
 | Minting and value-creating forks are caught | Held in every simulation. Not formally proved |
 | The same while the cylinder widens | Held in simulation |
+| Two versions of one block are caught, even if the totals match | Held in simulation. Not in the code yet ([hash-sum.md](hash-sum.md)) |
 | Theft inside a strand is caught | The claim to prove is tested. The proof system is chosen (section 14) |
 | Finality | Borrowed from Ethereum, adapted here. Not tested |
 | Throughput and costs | Arithmetic only |
@@ -40,6 +41,7 @@
 | Lattice shape, boundary coverage, conservation | A proof written once, at design time | None |
 | Signatures, coins exist and are unspent, amounts | Checking your own two strands | Milliseconds per layer |
 | No minting anywhere | Adding up your boundary | One sum |
+| Both strands of a block followed the same version | Adding up hash sums on your boundary | One more sum |
 | No theft in strands you don't hold | One proof per strand, checked as it crosses yours | Two blocks' proofs per layer |
 | No deep reversals | Staked finality votes | One more sum |
 
@@ -67,6 +69,8 @@ Every strand behind a block leaves that block's past through its boundary. So a 
 
 There were no false alarms.
 
+**The supply check misses one kind of fork:** two versions of a block that state the same totals. Both strand proofs pass too, and someone is robbed. The fix is a second boundary sum, over block hashes. The attack, its cost and the incentives are in [hash-sum.md](hash-sum.md).
+
 **Why not MimbleWimble?** It needs a range proof per coin, because any hidden amount could be negative. Here a negative could only hide in the `2P` totals, and those are unsigned numbers you read yourself. `mwac.v2` removes amounts but needs proof that a sum holds exactly `n` coins, which a sum alone can't show. Counting per strand, in the open, avoids the question.
 
 ## 4. Closing the theft gap
@@ -92,7 +96,7 @@ Point 5 makes it recursive, but only **along one line**. A strand's proof never 
 - Until then, direct checks are the defence: strand holders, and miners checking six layers down (section 7).
 - An overdue proof makes the block invalid, like a missing body. Miners build on another fork.
 - Anyone with the block's body can make the proof, so a vanished miner doesn't block it.
-- Finality waits for proofs (section 8), so **a finalized block can't contain a theft**, even if nobody honest was watching.
+- Finality waits for proofs (section 8), so **a finalized block can't contain a theft**, even if nobody honest was watching. This needs the hash sum too: without it, two strands can each prove a different version of one block.
 
 ## 5. Roles
 
@@ -244,11 +248,11 @@ Add a dimension, and each layer becomes a surface instead of a ring. Blocks then
 **Proved once, on paper:**
 1. *Conservation:* in any past where every crossing conserves its totals, the strands leaving that past hold exactly the supply. State it for **any** past, so it covers widening, the hypercylinder and the fixed reward.
 2. *Coverage:* on the cylinder, a block's two strands are that whole boundary, and they meet every other strand within a turn.
-3. *Independence:* if every strand's claim holds and the headers match, the whole ledger is valid.
+3. *Independence:* if every strand's claim holds and the headers match, the whole ledger is valid. "Match" means both strands of every block followed the same version, which the hash sum enforces.
 
 **Proved at runtime:** one claim per strand, extended block by block (section 4).
 
-**Checked by each node:** headers, the supply sum, and each strand's proof as it crosses.
+**Checked by each node:** headers, the supply sum, the hash sum, and each strand's proof as it crosses.
 
 Together these leave no unseen step to trust. They still assume the proof system is sound, and that less than a third of stake is dishonest for finality.
 
@@ -271,12 +275,13 @@ On the hypercylinder, strands no longer all meet, so point 2 fails. Proofs would
 
 ---
 
-## Appendix A. Five cases
+## Appendix A. Cases
 
 | Case | Outcome |
 |---|---|
 | Double spend on one strand | The coin is already gone. Holders and the next miner reject the block |
 | Double spend across two forks | Joining them creates value, so the supply check fails |
+| One spot signed in two versions with equal totals | Each strand's proof passes and so does the supply check. Only the hash sum is off |
 | Minted coin in a captured shard | Every later block's supply check is off by that amount |
 | Theft in a strand nobody honest watches | Its proof can't be made. The block becomes invalid when the proof falls due, and it is never finalized |
 | Hidden block body | Treated as invalid. Miners build on another block |
@@ -313,6 +318,7 @@ On the hypercylinder, strands no longer all meet, so point 2 fails. Proofs would
 ## Appendix D. Rerunning the numbers
 
     python3 checks/boundary.py      # section 3
+    python3 checks/forks.py         # hash-sum.md
     python3 checks/strands.py       # section 4
     python3 checks/settling.py      # section 8, reversal depths
     python3 checks/dimensions.py    # section 12
