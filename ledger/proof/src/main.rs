@@ -1,5 +1,5 @@
 //! The demo: an honest network, then one that mints, then one that steals.
-//! Usage: weave [LAYERS], for the honest run.
+//! Usage: `weave LAYERS`, for the honest run. The default is 9.
 
 use anyhow::{Context, Result, ensure};
 use std::time::Instant;
