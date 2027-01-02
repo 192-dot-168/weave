@@ -6,12 +6,14 @@ use p3_field::PrimeCharacteristicRing;
 use std::sync::LazyLock;
 use std::time::Instant;
 use weave_ledger::block::{Authority, Genesis, make};
-use weave_ledger::field::Digest;
-use weave_ledger::sig::Key;
-use weave_ledger::strand::{ANY_CROSSING, Coin, Output, Payment, Signed, Strand};
+use weave_ledger::crypto::field::Digest;
+use weave_ledger::crypto::signature::Key;
+use weave_ledger::payment::{ANY_CROSSING, Coin, Output, Payment, Signed};
+use weave_ledger::strand::Strand;
 use weave_ledger::{F, Pair, Side};
-use weave_proof::prove::{Prover, Security};
-use weave_proof::witness::Witness;
+use weave_proof::circuit::witness::Witness;
+use weave_proof::plonky::Security;
+use weave_proof::prover::Prover;
 
 static PROVER: LazyLock<Prover> = LazyLock::new(|| Prover::new(Security::TOY).unwrap());
 

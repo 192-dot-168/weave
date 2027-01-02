@@ -1,20 +1,24 @@
-//! A whole network in one process: 6 strands, 3 blocks a layer, and one node for each of the
-//! 9 pairs of strands. The authority can be told to cheat.
+//! A whole network in one process: 6 strands, 3 blocks a layer, and a node for each of the 9 pairs
+//! of strands. The authority can be told to cheat.
+//!
+//! [`run`] is the story. Each layer, the authority makes 3 blocks, a prover proves both strands of
+//! each, and every node is given the blocks on its own strands and the proofs of those it crossed.
 
-use crate::prove::{History, Proof, Prover};
-use crate::witness::Witness;
-use anyhow::{Context, Result};
-use p3_field::PrimeCharacteristicRing;
+mod wallets;
+
+use crate::circuit::witness::Witness;
+use crate::prover::{History, Proof, Prover};
+use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use weave_ledger::block::{Authority, Block, Genesis, LATTICE, P, make};
-use weave_ledger::field::Digest;
-use weave_ledger::header::Header;
+use wallets::Wallets;
+use weave_ledger::block::{Authority, Block, Genesis, Header, make};
+use weave_ledger::crypto::field::Digest;
+use weave_ledger::lattice::{LATTICE, P, Pair, Side};
 use weave_ledger::node::Node;
-use weave_ledger::sig::Key;
-use weave_ledger::strand::{ANY_CROSSING, Coin, Output, Payment, Signed, Strand};
-use weave_ledger::{F, Pair, Side};
+use weave_ledger::payment::Coin;
+use weave_ledger::strand::{Strand, Trace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cheat {
@@ -25,243 +29,211 @@ pub enum Cheat {
     Steal,
 }
 
-/// The cheating happens in this block, on its left strand.
-const CHEAT_LAYER: u64 = 2;
-const CHEAT_LEFT: u32 = 1;
+/// The cheating happens in the block at this layer, on this left strand.
+const CHEAT_AT: (u64, u32) = (2, 1);
+/// By this layer every node must have noticed: it meets the cheated strand within one turn, and the
+/// proof is due one turn after that.
+pub const NOTICED_BY: u64 = CHEAT_AT.0 + 2 * P as u64 - 1;
 
 #[derive(Default)]
 pub struct Report {
     pub blocks: usize,
     pub payments: usize,
+    /// Coins that moved to another strand.
     pub crossed: usize,
-    /// Claims the prover could not prove, as (side, strand, layer).
-    pub unprovable: Vec<(Side, u32, u64)>,
-    /// The first block each node refused, as (node, layer, reason).
-    pub refused: Vec<(Pair<u32>, u64, String)>,
-    pub proving: Duration,
     pub proofs: usize,
+    pub proving: Duration,
     pub checking: Duration,
+    /// Strands that broke a rule, so that no proof could be made: (side, strand, layer).
+    pub unprovable: Vec<(Side, u32, u64)>,
+    /// The first block each node refused: (node, layer, reason).
+    pub refused: Vec<(Pair<u32>, u64, String)>,
 }
 
-/// Distinct digests for keys and opening coins.
-struct Numbers(u32);
-
-impl Numbers {
-    fn next(&mut self) -> Digest {
-        self.0 += 1;
-        std::array::from_fn(|i| F::from_u32(8 * self.0 + i as u32))
-    }
-}
-
-struct Wallets {
-    numbers: Numbers,
-    keys: HashMap<Digest, Key>,
-}
-
-impl Wallets {
-    /// Every coin gets a key of its own.
-    fn address(&mut self) -> Digest {
-        let key = Key::new(self.numbers.next());
-        let address = key.address();
-        self.keys.insert(address, key);
-        address
-    }
-
-    /// Spends the strand's first coin we can sign for: part is paid, the rest is change.
-    fn pay(
-        &mut self,
-        chain: &Digest,
-        strand: &Strand,
-        at: (Side, u32, u32),
-        layer: u64,
-    ) -> Result<Option<Signed>> {
-        let (side, number, crossing) = at;
-        let mut ours = strand
-            .coins()
-            .filter(|c| c.amount > 10 && self.keys.contains_key(&c.owner));
-        let Some(coin) = ours.next().copied() else {
-            return Ok(None);
-        };
-        let crosses = !(layer + u64::from(number)).is_multiple_of(3);
-        let paid = coin.amount / 3;
-        let payment = Payment {
-            side,
-            strand: number,
-            crossing: if crosses { crossing } else { ANY_CROSSING },
-            expiry: layer + 3,
-            fee: 1,
-            inputs: vec![coin.id],
-            outputs: vec![
-                Output {
-                    owner: self.address(),
-                    amount: paid,
-                    crosses,
-                },
-                Output {
-                    owner: self.address(),
-                    amount: coin.amount - paid - 1,
-                    crosses: false,
-                },
-            ],
-        };
-        let key = self
-            .keys
-            .get_mut(&coin.owner)
-            .context("no key for this coin")?;
-        let signatures = vec![key.sign(&payment.id(chain)?)?];
-        Ok(Some(Signed {
-            payment,
-            signatures,
-        }))
-    }
-}
-
-/// The same strand with its coins changed by `change`. Its pot becomes a coin, to keep the total.
-fn forge(strand: &Strand, pot_id: Digest, change: impl FnOnce(&mut Vec<Coin>)) -> Result<Strand> {
-    let mut coins: Vec<Coin> = strand.coins().copied().collect();
-    change(&mut coins);
-    coins.push(Coin {
-        id: pot_id,
-        owner: pot_id,
-        amount: strand.pot(),
-    });
-    Strand::new(&coins)
+/// Everything in the simulation. Only the authority sees all strands.
+struct Network<'a> {
+    prover: &'a Prover,
+    chain: Digest,
+    authority: Authority,
+    wallets: Wallets,
+    /// Every strand's coins.
+    strands: Pair<[Strand; P as usize]>,
+    /// The latest block on every strand.
+    tips: Pair<[Header; P as usize]>,
+    /// Nodes that have not refused anything yet.
+    nodes: Vec<(Pair<u32>, Node)>,
+    /// One proof per block per strand: (side, strand, layer).
+    proofs: HashMap<(Side, u32, u64), Arc<Proof>>,
+    report: Report,
 }
 
 pub fn run(prover: &Prover, layers: u64, cheat: Cheat) -> Result<Report> {
-    let mut wallets = Wallets {
-        numbers: Numbers(0),
-        keys: HashMap::new(),
-    };
-    let mut authority = Authority::new(wallets.numbers.next());
-    let mut open = |_| -> Result<Strand> {
-        let coins = [1_000, 2_000].map(|amount| Coin {
-            id: wallets.numbers.next(),
-            owner: wallets.address(),
-            amount,
-        });
-        Strand::new(&coins)
-    };
-    let mut strands = Pair([
-        [open(0)?, open(1)?, open(2)?],
-        [open(3)?, open(4)?, open(5)?],
-    ]);
-    let genesis = Genesis::new(authority.address(), &strands);
-    let chain = genesis.chain()?;
+    let mut network = Network::new(prover)?;
+    for layer in 1..=layers {
+        let mut blocks = Vec::new();
+        for l in 0..P {
+            let cheat = if (layer, l) == CHEAT_AT {
+                cheat
+            } else {
+                Cheat::No
+            };
+            blocks.push(network.make_block(layer, l, cheat)?);
+        }
+        network.deliver(layer, &blocks);
+    }
+    Ok(network.report)
+}
 
-    let mut nodes = Vec::new();
-    for l in 0..P {
-        for r in 0..P {
+impl<'a> Network<'a> {
+    fn new(prover: &'a Prover) -> Result<Self> {
+        let mut wallets = Wallets::default();
+        let authority = Authority::new(wallets.fresh_digest());
+        let mut open = || Strand::new(&[wallets.coin(1_000), wallets.coin(2_000)]);
+        let left = [open()?, open()?, open()?];
+        let right = [open()?, open()?, open()?];
+        let strands = Pair([left, right]);
+        let genesis = Genesis::new(authority.address(), &strands);
+
+        let mut nodes = Vec::new();
+        for (l, r) in (0..P).flat_map(|l| (0..P).map(move |r| (l, r))) {
             let states = Pair([
                 strands[Side::Left][l as usize].clone(),
                 strands[Side::Right][r as usize].clone(),
             ]);
-            nodes.push((Pair([l, r]), Node::new(&genesis, Pair([l, r]), states)?));
+            let pair = Pair([l, r]);
+            nodes.push((pair, Node::new(&genesis, pair, states)?));
         }
+        let tips =
+            Side::BOTH.map(|s| std::array::from_fn(|strand| *genesis.header(s, strand as u32)));
+        Ok(Self {
+            prover,
+            chain: genesis.chain()?,
+            authority,
+            wallets,
+            strands,
+            tips: Pair(tips),
+            nodes,
+            proofs: HashMap::new(),
+            report: Report::default(),
+        })
     }
 
-    let mut report = Report::default();
-    let mut proofs: HashMap<(Side, u32, u64), Arc<Proof>> = HashMap::new();
-    let mut ring = genesis.ring;
-    for layer in 1..=layers {
-        let mut blocks: Vec<Block> = Vec::new();
-        for l in 0..P {
-            let strand = Pair([l, LATTICE.crossing(layer, Side::Left, l)]);
-            let below = |side: Side| *header_on(&ring, side, strand[side]);
-            let parents = Pair([below(Side::Left), below(Side::Right)]);
-            let mut pair = Pair(Side::BOTH.map(|s| strands[s][strand[s] as usize].clone()));
-            let mut payments = Pair::<Vec<Signed>>::default();
-            for s in Side::BOTH {
-                payments[s].extend(wallets.pay(
-                    &chain,
-                    &pair[s],
-                    (s, strand[s], strand[s.other()]),
-                    layer,
-                )?);
-                report.payments += payments[s].len();
-            }
-            let over = Pair([&parents[Side::Left], &parents[Side::Right]]);
-            let (mut block, traces) = make(chain, &mut authority, over, &mut pair, payments)?;
-            report.crossed += block.sent.0.iter().map(Vec::len).sum::<usize>();
+    /// Makes, signs and proves the block on left strand `l`.
+    fn make_block(&mut self, layer: u64, l: u32, cheat: Cheat) -> Result<Block> {
+        let strand = Pair([l, LATTICE.partner(layer, l)]);
+        let parents = Pair(Side::BOTH.map(|s| self.tips[s][strand[s] as usize]));
+        let mut coins = Pair(Side::BOTH.map(|s| self.strands[s][strand[s] as usize].clone()));
 
-            if cheat != Cheat::No && (layer, l) == (CHEAT_LAYER, CHEAT_LEFT) {
-                let (thief, pot) = (wallets.address(), wallets.numbers.next());
-                pair[Side::Left] = forge(&pair[Side::Left], pot, |coins| match cheat {
-                    Cheat::Mint => coins.push(Coin {
-                        id: thief,
-                        owner: thief,
-                        amount: 5,
-                    }),
-                    _ => coins[0].owner = thief,
-                })?;
-                block.header.root[Side::Left] = pair[Side::Left].root();
-                block.header.total[Side::Left] = pair[Side::Left].total();
-                block.signature = authority.sign(&block.header.id()?)?;
-            }
-
-            for s in Side::BOTH {
-                let witness = Witness::new(chain, s, parents[s], block.header, &traces[s])?;
-                let start = Instant::now();
-                match prover.prove(&witness) {
-                    Ok(proof) => {
-                        report.proving += start.elapsed();
-                        report.proofs += 1;
-                        proofs.insert((s, strand[s], layer), Arc::new(proof));
-                    }
-                    Err(_) => report.unprovable.push((s, strand[s], layer)),
-                }
-            }
-            let [left, right] = pair.0;
-            strands[Side::Left][strand[Side::Left] as usize] = left;
-            strands[Side::Right][strand[Side::Right] as usize] = right;
-            blocks.push(block);
-            report.blocks += 1;
+        let mut payments = Pair::default();
+        for s in Side::BOTH {
+            payments[s] = self
+                .wallets
+                .payments(&self.chain, &coins[s], s, strand, layer)?;
+            self.report.payments += payments[s].len();
         }
-        for (i, block) in blocks.iter().enumerate() {
-            ring[i] = block.header;
+        let (mut block, traces) = make(
+            self.chain,
+            &mut self.authority,
+            Pair([&parents[Side::Left], &parents[Side::Right]]),
+            &mut coins,
+            payments,
+        )?;
+        self.report.blocks += 1;
+        self.report.crossed += block.sent.0.iter().map(Vec::len).sum::<usize>();
+        if cheat != Cheat::No {
+            self.tamper(&mut block, &mut coins[Side::Left], cheat)?;
         }
 
+        self.prove(&parents, &block.header, &traces)?;
+        let [left, right] = coins.0;
+        self.strands[Side::Left][strand[Side::Left] as usize] = left;
+        self.strands[Side::Right][strand[Side::Right] as usize] = right;
+        for s in Side::BOTH {
+            self.tips[s][strand[s] as usize] = block.header;
+        }
+        Ok(block)
+    }
+
+    /// Changes the coins on the block's left strand, and signs a header that agrees.
+    fn tamper(&mut self, block: &mut Block, strand: &mut Strand, cheat: Cheat) -> Result<()> {
+        let thief = self.wallets.fresh_digest();
+        let mut coins: Vec<Coin> = strand.coins().copied().collect();
+        // A strand can't be built with a pot, so the pot becomes a coin. The total is the same.
+        coins.push(Coin {
+            id: self.wallets.fresh_digest(),
+            owner: thief,
+            amount: strand.pot(),
+        });
+        match cheat {
+            Cheat::No => return Ok(()),
+            Cheat::Mint => coins.push(Coin {
+                id: thief,
+                owner: thief,
+                amount: 5,
+            }),
+            Cheat::Steal => coins[0].owner = thief,
+        }
+        *strand = Strand::new(&coins)?;
+        block.header.root[Side::Left] = strand.root();
+        block.header.total[Side::Left] = strand.total();
+        block.signature = self.authority.sign(&block.header.id()?)?;
+        Ok(())
+    }
+
+    /// Proves what the block did to each of its strands.
+    fn prove(
+        &mut self,
+        parents: &Pair<Header>,
+        header: &Header,
+        traces: &Pair<Trace>,
+    ) -> Result<()> {
+        for s in Side::BOTH {
+            let witness = Witness::new(self.chain, s, parents[s], *header, &traces[s])?;
+            let key = (s, header.strand[s], header.layer);
+            let start = Instant::now();
+            if let Ok(proof) = self.prover.prove(&witness) {
+                self.report.proving += start.elapsed();
+                self.report.proofs += 1;
+                self.proofs.insert(key, Arc::new(proof));
+            } else {
+                self.report.unprovable.push(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives every node its blocks and proofs. A node that refuses something drops out.
+    fn deliver(&mut self, layer: u64, blocks: &[Block]) {
         let start = Instant::now();
-        nodes.retain_mut(
-            |(pair, node)| match follow(node, *pair, &blocks, prover, &proofs) {
-                Ok(()) => true,
-                Err(error) => {
-                    report.refused.push((*pair, layer, error.to_string()));
-                    false
-                }
-            },
-        );
-        report.checking += start.elapsed();
-    }
-    Ok(report)
-}
-
-fn header_on(ring: &[Header; P as usize], side: Side, strand: u32) -> &Header {
-    // Every strand is on exactly one block of a ring.
-    let found = ring.iter().position(|h| h.strand[side] == strand);
-    &ring[found.unwrap_or_default()]
-}
-
-/// Gives a node its blocks of one layer, and the proofs that exist for the strands it met.
-fn follow(
-    node: &mut Node,
-    own: Pair<u32>,
-    blocks: &[Block],
-    prover: &Prover,
-    proofs: &HashMap<(Side, u32, u64), Arc<Proof>>,
-) -> Result<()> {
-    for block in blocks {
-        if Side::BOTH.iter().any(|&s| block.header.strand[s] == own[s]) {
-            node.receive(block)?;
+        for (pair, mut node) in std::mem::take(&mut self.nodes) {
+            match self.follow(&mut node, pair, blocks) {
+                Ok(()) => self.nodes.push((pair, node)),
+                Err(error) => self.report.refused.push((pair, layer, error.to_string())),
+            }
         }
+        self.report.checking += start.elapsed();
     }
-    for (side, strand, layer) in node.unproved() {
-        // Since the last crossing with this strand, one turn ago, or since genesis.
-        let since = layer.saturating_sub(u64::from(P));
-        let stretch = (since + 1..=layer).map(|t| proofs.get(&(side, strand, t)).cloned());
-        if let Some(proofs) = stretch.collect() {
-            node.accept(prover, side, strand, &History { proofs })?;
+
+    fn follow(&self, node: &mut Node, pair: Pair<u32>, blocks: &[Block]) -> Result<()> {
+        for block in blocks {
+            if Side::BOTH
+                .iter()
+                .any(|&s| block.header.strand[s] == pair[s])
+            {
+                node.receive(block)?;
+            }
         }
+        for (side, strand, layer) in node.unproved() {
+            // From the last crossing with this strand, one turn ago, or from genesis.
+            let since = layer.saturating_sub(u64::from(P));
+            let proofs: Option<Vec<_>> = (since + 1..=layer)
+                .map(|t| self.proofs.get(&(side, strand, t)).cloned())
+                .collect();
+            // If one is missing, the node gets nothing, and will refuse the next crossing.
+            if let Some(proofs) = proofs {
+                node.accept(self.prover, side, strand, &History { proofs })?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }

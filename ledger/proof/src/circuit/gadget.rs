@@ -1,4 +1,9 @@
-//! A circuit builder that works on groups of four field elements, with the ledger's hash.
+//! The small operations circuits are made of: bits, integers, hashes, choices.
+//!
+//! A wire carries a [`Quad`]: four field elements, which is half a digest or one integer. Plonky3
+//! treats a quad as a single number (of an extension field). Adding works place by place.
+//! Multiplying by a 0-or-1 wire, or by a constant that is 1 in one place and 0 elsewhere, does
+//! what you would expect, and nothing here relies on any other multiplication.
 
 use p3_circuit::ops::{
     Poseidon2Config, Poseidon2PermCall, generate_poseidon2_trace, generate_recompose_trace,
@@ -11,7 +16,7 @@ use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_koala_bear::default_koalabear_poseidon2_16;
 use p3_poseidon2_circuit_air::KoalaBearD4Width16;
 use weave_ledger::F;
-use weave_ledger::field::{Digest, Domain};
+use weave_ledger::crypto::field::{Digest, Domain};
 
 /// Four field elements. The circuit computes on these.
 pub type Quad = BinomialExtensionField<F, 4>;
@@ -144,8 +149,11 @@ impl<W> Gadget<W> {
         (sum, bits)
     }
 
-    /// Requires that the integers added into `sum` (each with a sign) cancel out.
-    /// `fill` gives the same sum limb by limb. Holds for fewer than 64 terms.
+    /// Requires that the integers added into `sum` (each with a sign) come to zero.
+    ///
+    /// Limbs are added separately, so zero may look like `[2^20, -1, 0]`: a carry has to move
+    /// between them. `fill` gives the sum limb by limb, to work the carries out. Holds for fewer
+    /// than 64 terms.
     pub fn cancels(
         &mut self,
         sum: Wire,
@@ -173,6 +181,17 @@ impl<W> Gadget<W> {
         self.b.assert_zero(rest);
     }
 
+    /// `start` with `x` added at place `place`. `x` must be a plain number, zero in places 1 to 3.
+    pub fn at(&mut self, x: Wire, place: usize, start: Wire) -> Wire {
+        let unit = self.b.define_const(unit(place));
+        self.b.mul_add(x, unit, start)
+    }
+
+    pub fn same(&mut self, a: Wire, b: Wire) {
+        let diff = self.b.sub(a, b);
+        self.b.assert_zero(diff);
+    }
+
     /// `if flag { a == b }`
     pub fn equal_if(&mut self, flag: Wire, a: Wires, b: Wires) {
         for i in 0..2 {
@@ -184,8 +203,7 @@ impl<W> Gadget<W> {
 
     pub fn equal(&mut self, a: Wires, b: Wires) {
         for i in 0..2 {
-            let diff = self.b.sub(a[i], b[i]);
-            self.b.assert_zero(diff);
+            self.same(a[i], b[i]);
         }
     }
 
@@ -220,6 +238,18 @@ impl<W> Gadget<W> {
         data.chunks(2).try_fold([start, zero], |h, block| {
             self.compress(h, [block[0], block.get(1).copied().unwrap_or(zero)])
         })
+    }
+
+    /// The digest of no sent coins: where `sent_digest` starts.
+    pub fn empty_list(&mut self) -> Wires {
+        let start = self.constant([Domain::List.f(), F::ZERO, F::ZERO, F::ZERO]);
+        [start, self.zero()]
+    }
+
+    /// `if flag`, the list with one more coin.
+    pub fn append_if(&mut self, flag: Wire, list: Wires, leaf: Wires) -> Result<Wires> {
+        let longer = self.compress(list, leaf)?;
+        Ok(self.choose(flag, longer, list))
     }
 
     /// The root of a path. `slot` is the leaf's place, lowest bit first.

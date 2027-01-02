@@ -29,7 +29,7 @@ Winternitz one-time signatures, base 4, under a small Merkle tree.
 
 - A **key** has `2^3 = 8` leaves, so it can sign 8 times. The authority's key works the same way but is deeper, since it signs every block: depth 10 allows 1,024 blocks. Signing two messages with one leaf can leak the key, so the signer counts leaves and refuses a ninth signature.
 - **Message:** a digest. Each element is 16 base-4 digits, lowest first, from its canonical value (the 16th is 0 or 1): 128 digits. The checksum `sum(3 - digit)` adds 5 more, lowest first. So there are **133 chains**.
-- **Secrets** come from one 8-element master digest. `seed` is the first 4 of `hash(KEYGEN, [master, 0xFFFFFF])`, and chain `c` of leaf `k` starts at the first 4 of `hash(KEYGEN, [master, k, c])`. Signing the last message again reuses its leaf. A wallet must save how many leaves it has used.
+- **Secrets** come from one 8-element master digest. `seed` is the first 4 of `hash(KEYGEN, [master, 0xFFFFFF])`, and chain `c` of leaf `k` starts at the first 4 of `hash(KEYGEN, [master, k, c])`. Every signature uses a new leaf, even for the same message. A wallet must save how many leaves it has used.
 - **Chain values** are 4 elements. Step `s` (0, 1, 2) of chain `c` of leaf `k`: `x' = first 4 of C([x, 0,0,0,0], [CHAIN, k, c, s, seed])`, where `seed` is the key's 4 public elements.
 - A signature gives chain `c` at step `digit`; the verifier walks the other `3 - digit` steps.
 - **Leaf** = `hash(OTS_KEY, [seed, k,0,0,0, all 133 chain ends])`.
@@ -66,14 +66,14 @@ Winternitz one-time signatures, base 4, under a small Merkle tree.
 Order matters, and it is the same for each of the two strands:
 
 1. Apply that strand's payments in order, to its own tree. Change is spendable at once.
-2. Add the coins arriving from the other strand, in the order of the other strand's crossing list.
+2. Add the coins arriving from the other strand, in the order of the other strand's sent list.
 3. Add the fixed reward to the strand's pot.
 
 `new total = old total - sent + received + reward`. The reward is **1,000** per strand per layer, a placeholder. The pot is `total - sum of coins`; nothing can spend it yet.
 
 A strand brings at most **4** payments to a block and sends at most **8** coins across.
 
-**Crossing list** digest: start from `[LIST, 0, 0, 0, 0, 0, 0, 0]`, then `h = C(h, coin leaf)` for each coin in order.
+**Sent list** digest: start from `[LIST, 0, 0, 0, 0, 0, 0, 0]`, then `h = C(h, coin leaf)` for each coin in order.
 
 **Header**, in this order, every field as elements of `F`:
 
@@ -84,7 +84,7 @@ A strand brings at most **4** payments to a block and sends at most **8** coins 
 | `parent[Left]`, `parent[Right]`: the previous block on each strand | 16 |
 | `root[Left]`, `root[Right]` | 16 |
 | `[total[Left]]`, `[total[Right]]` | 8 |
-| `sent[Left]`, `sent[Right]`: crossing list digests | 16 |
+| `sent[Left]`, `sent[Right]`: sent list digests | 16 |
 | `body` | 8 |
 
 The **block id** is `hash(HEADER, those 72 elements)`. The authority signs it. `body` is `hash(BODY, [all payment ids on the left, then the right])`, zero-padded to 4 on each side.
@@ -93,7 +93,8 @@ The **block id** is `hash(HEADER, those 72 elements)`. The authority signs it. `
 
 - Width `P` is 3. Strands are numbered `0..P` on each side.
 - At layer `t`, left `l` meets right `r` when `l + r = t (mod P)`.
-- Layer 0 is the genesis ring: `P` headers with zero parents, crossing lists and bodies. The genesis digest is `hash(GENESIS, [authority, the P block ids])`, with block `i` being the one on left strand `i`.
+- Consensus is assumed to allow only one block per `(l, r, t)`. The ledger doesn't check this.
+- Layer 0 is the genesis ring: `P` headers with zero parents, sent lists and bodies. The genesis digest is `hash(GENESIS, [authority, the P block ids])`, with block `i` being the one on left strand `i`.
 
 ## Strand proof
 
@@ -101,8 +102,8 @@ For one side `s` and one block:
 
 - **State** = `[s, strand number, block id, chain]`, 18 elements. `chain` is the genesis digest.
 - **Statement** = `[state before, state after, 1]`. Merging two adjacent statements adds the counts.
-- The proof opens both headers and shows: `parent[s]` of the new one is the old one's id, both name this strand, and root, total and crossing lists follow the block rules above for side `s`, including each payment's strands and expiry, and that layers go up by one.
-- It never looks at the other strand's coins, only at its crossing list.
+- The proof opens both headers and shows: `parent[s]` of the new one is the old one's id, both name this strand, and root, total and sent lists follow the block rules above for side `s`, including each payment's strands and expiry, and that layers go up by one.
+- It never looks at the other strand's coins, only at its sent list.
 
 The proof does not open `body`. It shows that *some* validly signed payments lead to the new state, which is all that theft needs.
 

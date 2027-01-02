@@ -1,14 +1,16 @@
-//! Everything the prover of one strand's step knows, padded to the circuit's fixed shape.
+//! What the prover knows about one block on one strand, padded to the circuit's fixed size.
+//!
+//! This is the record that `Strand::pay` and `Strand::receive` left, rearranged. Nothing here is
+//! trusted: if it is wrong, the circuit's equations don't hold.
 
 use anyhow::{Context, Result, ensure};
 use p3_field::PrimeCharacteristicRing;
-use weave_ledger::field::LIMB_BITS;
-use weave_ledger::header::{Header, state};
-use weave_ledger::sig::{CHAINS, KEY_DEPTH, Signature};
-use weave_ledger::strand::{
-    ANY_CROSSING, Coin, MAX_INPUTS, MAX_OUTPUTS, MAX_PAYMENTS, MAX_SENT, PaymentTrace, Trace,
-};
-use weave_ledger::tree::{DEPTH, Path};
+use weave_ledger::block::Header;
+use weave_ledger::crypto::field::LIMB_BITS;
+use weave_ledger::crypto::signature::{CHAINS, KEY_DEPTH, Signature};
+use weave_ledger::crypto::tree::{DEPTH, Path};
+use weave_ledger::payment::{ANY_CROSSING, Coin, MAX_INPUTS, MAX_OUTPUTS};
+use weave_ledger::strand::{MAX_PAYMENTS, MAX_SENT, PaymentTrace, Trace};
 use weave_ledger::{Digest, F, REWARD, Side};
 
 const ZERO: Digest = [F::ZERO; 8];
@@ -22,6 +24,7 @@ const NO_COIN: Coin = Coin {
     amount: 0,
 };
 
+/// A coin spent.
 #[derive(Clone)]
 pub struct Input {
     pub used: bool,
@@ -30,6 +33,7 @@ pub struct Input {
     pub signature: Signature,
 }
 
+/// A coin made. Unused if it neither stays nor crosses.
 #[derive(Clone)]
 pub struct Made {
     pub stays: bool,
@@ -59,6 +63,7 @@ pub struct Received {
 pub struct Witness {
     pub chain: Digest,
     pub side: Side,
+    /// The previous block on this strand, and the one being proved.
     pub old: Header,
     pub new: Header,
     pub old_elements: [F; 72],
@@ -170,8 +175,8 @@ impl Witness {
 
     /// `[state before, state after, 1]`
     pub fn statement(&self) -> Result<Vec<F>> {
-        let mut out = state(self.side, &self.old, &self.chain)?;
-        out.extend(state(self.side, &self.new, &self.chain)?);
+        let mut out = self.old.state(self.side, &self.chain)?;
+        out.extend(self.new.state(self.side, &self.chain)?);
         out.push(F::ONE);
         Ok(out)
     }
@@ -215,6 +220,7 @@ impl Paid {
     }
 }
 
+/// Adds up integers, each with a sign, keeping the three limbs separate.
 pub fn sum(terms: &[(i64, u64)]) -> [i64; 3] {
     std::array::from_fn(|i| {
         let limb = |n: u64| (n >> (LIMB_BITS as usize * i) & ((1 << LIMB_BITS) - 1)) as i64;

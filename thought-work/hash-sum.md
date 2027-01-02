@@ -1,6 +1,8 @@
 # The hash sum: catching a block signed in two versions
 
-*2 January 2027. Extends sections 3, 4 and 13 of `design.md`. Simulated in `checks/forks.py`; not in the ledger code yet.*
+> **Shelved, 2 January 2027.** Consensus allows only one block per `(l, r, t)`, so this can't happen and the ledger doesn't check for it. Kept as a record of what goes wrong if consensus fails at that.
+
+*2 January 2027. Simulated in `checks/forks.py`; not in the design or the ledger code.*
 
 **The hole.** Each strand's proof covers one side of a block. Nothing makes the two strands prove the *same* block. So one spot can be signed twice, the left strand can follow one version and the right strand the other, and both proofs are honest.
 
