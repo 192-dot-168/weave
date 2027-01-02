@@ -2,5 +2,7 @@
 
 pub mod claim;
 pub mod gadget;
+pub mod memory;
 pub mod prove;
+pub mod sim;
 pub mod witness;

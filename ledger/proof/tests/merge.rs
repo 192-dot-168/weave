@@ -82,7 +82,7 @@ fn merging(security: Security, layers: u64) {
             .is_err()
     );
     // A proof can't be passed off as covering another stretch.
-    let last = history.proofs.last_mut().unwrap();
+    let last = std::sync::Arc::get_mut(history.proofs.last_mut().unwrap()).unwrap();
     let n = last.statement.len();
     last.statement[n - 2] += F::ONE;
     assert!(prover.verify_one(last).is_err());

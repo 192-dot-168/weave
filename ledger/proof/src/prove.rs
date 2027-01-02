@@ -2,6 +2,7 @@
 
 use crate::claim;
 use crate::gadget::{Built, Quad};
+use crate::memory;
 use crate::witness::Witness;
 use anyhow::{Context, Result, anyhow, ensure};
 use p3_circuit::ops::Poseidon2Config;
@@ -21,6 +22,7 @@ use p3_recursion::{
     BatchOnly, FriRecursionBackend, FriRecursionBackendForExt, ProveNextLayerParams,
     TrustedPreparedAggregation, TrustedPreparedInput, TrustedPreparedSource,
 };
+use std::sync::Arc;
 use weave_ledger::F;
 use weave_ledger::header::HistoryVerifier;
 
@@ -143,7 +145,9 @@ pub struct Prover {
 const COUNT_BITS: u8 = 20;
 
 impl Prover {
+    /// Also caps this process's memory: see [`memory::limit`].
     pub fn new(security: Security) -> Result<Self> {
+        memory::limit()?;
         Ok(Self {
             security,
             step: CircuitProver::new(claim::build()?, security)?,
@@ -245,7 +249,7 @@ impl Prover {
 /// Proofs covering one strand from genesis, longest stretch first: at most one per level.
 #[derive(Default)]
 pub struct History {
-    pub proofs: Vec<Proof>,
+    pub proofs: Vec<Arc<Proof>>,
 }
 
 impl History {
@@ -256,7 +260,7 @@ impl History {
             next = prover.merge(last, &next)?;
             self.proofs.pop();
         }
-        self.proofs.push(next);
+        self.proofs.push(Arc::new(next));
         Ok(())
     }
 }

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "weave"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 
@@ -16,3 +20,6 @@ p3-koala-bear = "0.9.0-rc.2"
 p3-poseidon2-circuit-air = { git = "https://github.com/Plonky3/Plonky3-recursion", rev = "fc77ebfba49b40b0a68e8ded4b866ec28418a18c", features = ["parallel"] }
 p3-recursion = { git = "https://github.com/Plonky3/Plonky3-recursion", rev = "fc77ebfba49b40b0a68e8ded4b866ec28418a18c", features = ["parallel"] }
 weave-ledger = { path = "../core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
